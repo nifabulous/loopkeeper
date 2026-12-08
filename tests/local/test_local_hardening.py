@@ -318,3 +318,26 @@ def test_registry_path_and_slug_stable_across_worktrees(repo, tmp_path, isolated
     assert load_registry(state) == first
     entry = next(iter(first.values()))
     assert entry["path"] == str(repo.resolve()) and entry["slug"] == "local/repo"
+
+
+# --- 12. expected errors are redacted on stderr too ------------------------
+
+
+def test_transport_error_on_stderr_is_redacted(repo, model_env, fake_model, isolated_env, capsys):
+    from loopkeeper.errors import TransportError
+
+    fake_model.error = TransportError(f"provider rejected Authorization: Bearer {SECRET_API_KEY}")
+    assert main(["local-review", "--repo", str(repo), "--committed"]) == 3
+    err = capsys.readouterr().err
+    assert "provider rejected" in err and "[redacted]" in err
+    assert SECRET_API_KEY not in err
+    assert SECRET_API_KEY not in json.dumps(_only_run(isolated_env, repo))
+
+
+def test_error_before_key_resolution_is_redacted(repo, monkeypatch, capsys):
+    monkeypatch.setenv("LOOPKEEPER_API_KEY", SECRET_API_KEY)
+    monkeypatch.setenv("LOOPKEEPER_LOCAL_CONFIG", str(repo.parent / f"{SECRET_API_KEY}.json"))
+    (repo.parent / f"{SECRET_API_KEY}.json").write_text("{bad json", encoding="utf-8")
+    assert main(["local-review", "--repo", str(repo), "--committed", "--dry-run"]) == 2
+    err = capsys.readouterr().err
+    assert "local config is corrupt" in err and SECRET_API_KEY not in err

@@ -134,7 +134,7 @@ def _dry_run(args: argparse.Namespace, info: RepoInfo, base: BaseRef, key_path: 
     return 0
 
 
-def _review(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: list[str | None]) -> int:
     from ..cli import ModelConfiguration, run_review
 
     if args.mode not in MODES:
@@ -150,6 +150,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str]) -> int:
         Path(args.trust_key_file) if args.trust_key_file else default_trust_key_file(env), info.root, "trust key file"
     )
     local = resolve_local_settings(_flags(args), env, config_file(env), info.root)
+    known_secrets.append(local.api_key)  # every later error, stderr included, is redacted with it
     base = resolve_base(info.root, args.base)
     if args.dry_run:
         return _dry_run(args, info, base, key_path, local)
@@ -263,11 +264,17 @@ def _error_text(exc: BaseException, api_key: str | None) -> str:
 
 
 def cmd_local_review(args: argparse.Namespace) -> int:
-    """Entry point from ``loopkeeper.cli``. Prints a one-line reason before re-raising."""
+    """Entry point from ``loopkeeper.cli``. Prints a one-line redacted reason before re-raising.
+
+    ``known_secrets`` starts with the environment key and gains the resolved key
+    once settings load, so an error from any stage never prints a credential.
+    """
+    env = dict(os.environ)
+    known_secrets: list[str | None] = [env.get("LOOPKEEPER_API_KEY", "").strip() or None]
     try:
-        return _review(args, dict(os.environ))
+        return _review(args, env, known_secrets)
     except _EXPECTED_ERRORS as exc:
-        print(f"local-review: {exc}", file=sys.stderr)
+        print(f"local-review: {redact_error(exc, known_secrets)}", file=sys.stderr)
         raise
     except Exception as exc:
         print(f"local-review: {_error_text(exc, None)}", file=sys.stderr)
