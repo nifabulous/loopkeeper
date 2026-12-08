@@ -29,6 +29,9 @@ RESOURCES = (
     "schemas/history.schema.json",
     "schemas/reviewer-trailer.schema.json",
     "schemas/verification.schema.json",
+    "local/review-policy.md",
+    "local/context-files.txt",
+    "local/pre-push.sh",
 )
 
 AGENT_DEFINITION = "agents/domain-researcher.md"
@@ -46,7 +49,8 @@ for name in names:
     text = read_resource_text(name)
     assert raw, name
     assert text, name
-    json.loads(text)
+    if name.endswith(".json"):
+        json.loads(text)
     sizes[name] = len(raw)
 
 markdown = read_resource_text({agent!r})
@@ -107,7 +111,10 @@ def test_resources_are_readable_from_source():
     for name in RESOURCES:
         raw = read_resource_bytes(name)
         assert raw, name
-        json.loads(read_resource_text(name))
+        text = read_resource_text(name)
+        assert text, name
+        if name.endswith(".json"):
+            json.loads(text)
 
     assert read_resource_text(AGENT_DEFINITION).strip()
 
