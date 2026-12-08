@@ -20,7 +20,7 @@ from pathlib import Path
 
 from ..attestation import sign_caller_attestation
 from ..errors import ConfigError, TrustError
-from .git import run_git, run_git_bytes
+from .git import run_git, run_git_bytes, run_git_capped, stream_git
 from .paths import ensure_private_dir
 
 POLICY_REL = ".github/codex/review-policy.md"
@@ -29,6 +29,10 @@ DEFAULT_MAX_DIFF_BYTES = 80_000
 MAX_DIFF_BYTES_LIMIT = 100_000
 MAX_INPUT_BYTES = 120_000
 LOCAL_KEY_ID = "local-default"
+# Changed and untracked file lists go into the review input and the run record,
+# so both the raw git output and the number of entries are capped.
+MAX_FILE_LIST_BYTES = 256 * 1024
+MAX_LISTED_FILES = 1000
 TRUNCATION_NOTICE = "\n\n[truncated local diff at byte cap]\n"
 BASE_CANDIDATES = ("main", "origin/main", "master", "origin/master")
 # Diff options that stop repository attributes and user config from changing what
@@ -61,6 +65,7 @@ class CollectedDiff:
     diff_truncated: bool
     changed_files: tuple[str, ...]
     untracked_files: tuple[str, ...]
+    file_lists_truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -206,6 +211,20 @@ def _lines(text: str | None) -> tuple[str, ...]:
     return tuple(line for line in (text or "").splitlines() if line)
 
 
+def _capped_file_list(root: Path, args: list[str]) -> tuple[tuple[str, ...], bool]:
+    """At most MAX_LISTED_FILES names from a NUL-separated git listing, and whether it was cut."""
+    data, truncated = run_git_capped(root, [*args, "-z"], MAX_FILE_LIST_BYTES, allow_failure=True)
+    if data is None:
+        return (), False
+    names = data.split(b"\0")
+    if truncated:
+        names = names[:-1]  # the last name may be cut mid-path
+    entries = [name.decode("utf-8", errors="replace") for name in names if name]
+    if len(entries) > MAX_LISTED_FILES:
+        entries, truncated = entries[:MAX_LISTED_FILES], True
+    return tuple(entries), truncated
+
+
 def collect_diff(root: Path, base: BaseRef, head_ref: str, mode: str, max_diff_bytes: int) -> CollectedDiff:
     check_revision(head_ref, "--head")
     head_sha = (run_git(root, ["rev-parse", "--verify", f"{head_ref}^{{commit}}"]) or "").strip()
@@ -224,11 +243,15 @@ def collect_diff(root: Path, base: BaseRef, head_ref: str, mode: str, max_diff_b
         target = [f"{merge_base}...{head_sha}"]
     else:
         target = [merge_base]
-    raw_diff = run_git(root, ["diff", *DIFF_OPTIONS, *target]) or ""
-    changed = _lines(run_git(root, ["diff", "--no-ext-diff", "--name-only", *target], allow_failure=True))
+    # Read one byte past the cap: git is killed there, and bound_utf8 sees the
+    # overflow and adds the truncation notice.
+    raw_bytes, _ = run_git_capped(root, ["diff", *DIFF_OPTIONS, *target], max_diff_bytes + 1)
+    raw_diff = (raw_bytes or b"").decode("utf-8", errors="replace")
+    changed, changed_cut = _capped_file_list(root, ["diff", "--no-ext-diff", "--name-only", *target])
     untracked: tuple[str, ...] = ()
+    untracked_cut = False
     if mode == "branch" and head_sha == current_sha:
-        untracked = _lines(run_git(root, ["ls-files", "--others", "--exclude-standard"], allow_failure=True))
+        untracked, untracked_cut = _capped_file_list(root, ["ls-files", "--others", "--exclude-standard"])
     tree_sha = (run_git(root, ["rev-parse", f"{head_sha}^{{tree}}"]) or "").strip() if mode == "committed" else None
     diff, truncated = bound_utf8(raw_diff, max_diff_bytes)
     return CollectedDiff(
@@ -240,21 +263,37 @@ def collect_diff(root: Path, base: BaseRef, head_ref: str, mode: str, max_diff_b
         diff_truncated=truncated,
         changed_files=changed,
         untracked_files=untracked,
+        file_lists_truncated=changed_cut or untracked_cut,
     )
 
 
 def worktree_snapshot(root: Path) -> str:
-    """Digest of HEAD, index and working-tree content, plus untracked file stats."""
+    """Digest of HEAD, index and working-tree content, plus untracked file stats.
+
+    git output is streamed into the hash, never held whole, so the snapshot
+    covers every change however large the diff is.
+    """
     digest = hashlib.sha256()
     digest.update(run_git_bytes(root, ["rev-parse", "HEAD"]))
-    digest.update(run_git_bytes(root, ["diff", "--cached", *DIFF_OPTIONS, "--binary"]))
-    digest.update(run_git_bytes(root, ["diff", *DIFF_OPTIONS, "--binary"]))
-    for name in _lines(run_git(root, ["ls-files", "--others", "--exclude-standard"], allow_failure=True)):
-        try:
-            st = os.lstat(root / name)
-            digest.update(f"{name}\0{st.st_size}\0{st.st_mtime_ns}\n".encode("utf-8"))
-        except FileNotFoundError:
-            digest.update(f"{name}\0missing\n".encode("utf-8"))
+    stream_git(root, ["diff", "--cached", *DIFF_OPTIONS, "--binary"], digest.update)
+    stream_git(root, ["diff", *DIFF_OPTIONS, "--binary"], digest.update)
+    pending = bytearray()
+
+    def add_untracked(chunk: bytes) -> None:
+        pending.extend(chunk)
+        *complete, rest = bytes(pending).split(b"\0")
+        pending[:] = rest
+        for raw in complete:
+            if not raw:
+                continue
+            name = raw.decode("utf-8", errors="surrogateescape")
+            try:
+                st = os.lstat(root / name)
+                digest.update(raw + f"\0{st.st_size}\0{st.st_mtime_ns}\n".encode("ascii"))
+            except FileNotFoundError:
+                digest.update(raw + b"\0missing\n")
+
+    stream_git(root, ["ls-files", "--others", "--exclude-standard", "-z"], add_untracked)
     return digest.hexdigest()
 
 
@@ -411,6 +450,7 @@ def stage_workspace(
         "changedFiles": list(collected.changed_files),
         "untrackedFiles": list(collected.untracked_files),
         "diffTruncated": collected.diff_truncated,
+        "fileListsTruncated": collected.file_lists_truncated,
     }
     (untrusted_root / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     (untrusted_root / "diff.patch").write_text(collected.diff, encoding="utf-8")

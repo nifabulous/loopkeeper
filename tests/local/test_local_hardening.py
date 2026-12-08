@@ -368,3 +368,62 @@ def test_unsafe_revision_flags_exit_with_config_error(repo, model_env, fake_mode
 @pytest.mark.parametrize("value", ["main", "origin/main", "feature~1", "release/v1.2", "a" * 40])
 def test_ordinary_revisions_still_validate(value):
     assert workspace_mod.check_revision(value, "--base") == value
+
+
+# --- 14. git output is bounded at the subprocess ---------------------------
+
+
+def _big_uncommitted_change(repo: Path, size: int) -> None:
+    (repo / "big.txt").write_text("line of text\n" * (size // 13), encoding="utf-8")
+    git(repo, "add", "big.txt")
+
+
+def test_capped_git_read_stops_at_the_ceiling(repo):
+    from loopkeeper.local.git import run_git_capped
+
+    _big_uncommitted_change(repo, 3_000_000)
+    data, truncated = run_git_capped(repo, ["diff", "--cached"], 10_000)
+    assert truncated and len(data) == 10_000
+
+
+def test_small_output_calls_refuse_oversized_output(repo):
+    from loopkeeper.local.git import run_git_bytes
+
+    _big_uncommitted_change(repo, 200_000)
+    with pytest.raises(ConfigError, match="printed more than 1000 bytes"):
+        run_git_bytes(repo, ["diff", "--cached"], max_bytes=1000)
+
+
+def test_large_diff_is_truncated_evidence(repo, model_env, capsys):
+    _big_uncommitted_change(repo, 3_000_000)
+    assert main(["local-review", "--repo", str(repo), "--staged", "--max-diff-bytes", "5000", "--dry-run"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["diff_truncated"] is True and out["diff_bytes"] <= 5000
+
+
+def test_file_lists_are_capped(repo, model_env, monkeypatch):
+    monkeypatch.setattr(workspace_mod, "MAX_LISTED_FILES", 5)
+    for i in range(12):
+        (repo / f"untracked-{i}.txt").write_text("x\n", encoding="utf-8")
+    collected = workspace_mod.collect_diff(repo, resolve_base(repo, None), "HEAD", "branch", 80_000)
+    assert len(collected.untracked_files) == 5 and collected.file_lists_truncated is True
+    assert collected.changed_files == ("app.py",)
+
+
+def test_file_list_byte_cap_drops_partial_name(repo, monkeypatch):
+    monkeypatch.setattr(workspace_mod, "MAX_FILE_LIST_BYTES", 40)
+    for i in range(10):
+        (repo / f"untracked-file-{i:02d}.txt").write_text("x\n", encoding="utf-8")
+    names, cut = workspace_mod._capped_file_list(repo, ["ls-files", "--others", "--exclude-standard"])
+    assert cut is True
+    assert all(re.fullmatch(r"untracked-file-\d\d\.txt", name) for name in names)
+
+
+def test_snapshot_sees_changes_past_any_cap(repo):
+    _big_uncommitted_change(repo, 3_000_000)
+    before = workspace_mod.worktree_snapshot(repo)
+    with open(repo / "big.txt", "a", encoding="utf-8") as handle:
+        handle.write("tail change\n")
+    assert workspace_mod.worktree_snapshot(repo) != before
+    (repo / "new untracked.txt").write_text("x\n", encoding="utf-8")
+    assert workspace_mod.worktree_snapshot(repo) != before
