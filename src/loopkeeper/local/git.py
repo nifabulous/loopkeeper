@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from ..errors import ConfigError
@@ -34,17 +34,24 @@ _LOCATION_ENV = (
     "GIT_PREFIX",
     "GIT_EXTERNAL_DIFF",
     "GIT_DIFF_OPTS",
+    "GIT_REPLACE_REF_BASE",
 )
+# Replacement objects (`git replace`) and grafts would make git show different
+# content from the commits actually pushed, so every call disables both.
+_CONTENT_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}
 
 
 def _git_env() -> dict[str, str]:
     env = dict(os.environ)
     for name in _LOCATION_ENV:
         env.pop(name, None)
+    env.update(_CONTENT_ENV)
     return env
 
 
-def _stream(root: Path, args: list[str], consume: Callable[[bytes], bool]) -> tuple[int, bool, str]:
+def _stream(
+    root: Path, args: list[str], consume: Callable[[bytes], bool], env: Mapping[str, str] | None = None
+) -> tuple[int, bool, str]:
     """Run git, passing stdout chunks to *consume* until it returns False.
 
     Returns ``(returncode, stopped_early, stderr_start)``. When *consume* stops
@@ -54,7 +61,11 @@ def _stream(root: Path, args: list[str], consume: Callable[[bytes], bool]) -> tu
         raise ConfigError(f"not a directory: {root}")
     with tempfile.TemporaryFile() as stderr_file:
         proc = subprocess.Popen(
-            ["git", *args], cwd=root, env=_git_env(), stdout=subprocess.PIPE, stderr=stderr_file
+            ["git", *args],
+            cwd=root,
+            env=dict(env) if env is not None else _git_env(),
+            stdout=subprocess.PIPE,
+            stderr=stderr_file,
         )
         assert proc.stdout is not None
         stopped = False
@@ -130,3 +141,57 @@ def run_git(
     if data is None:
         return None
     return data.decode("utf-8", errors="replace")
+
+
+def _git_text(cwd: Path, args: list[str], env: Mapping[str, str]) -> str | None:
+    out = bytearray()
+
+    def collect(chunk: bytes) -> bool:
+        out.extend(chunk)
+        return len(out) <= DEFAULT_MAX_OUTPUT_BYTES
+
+    returncode, truncated, _ = _stream(cwd, args, collect, env)
+    if returncode != 0 or truncated:
+        return None
+    return out.decode("utf-8", errors="replace").strip()
+
+
+def _maps_to(root: Path, git_dir: Path) -> bool:
+    if not root.is_dir():
+        return False
+    mapped = _git_text(root, ["rev-parse", "--absolute-git-dir"], _git_env())
+    return bool(mapped) and Path(mapped).resolve() == git_dir
+
+
+def locate_hook_repo(cwd: Path, env: Mapping[str, str]) -> tuple[bool, Path | None]:
+    """Where a hook's repository is: ``(is_bare, work_tree_root)``.
+
+    git may set ``GIT_DIR`` (and ``GIT_WORK_TREE``) for a hook, for example for
+    ``git --git-dir=... push`` or in a linked worktree; they name the repository
+    being pushed even when ``cwd`` belongs to another one. The work tree is the
+    first of ``GIT_WORK_TREE``, the work tree around ``cwd``, or the one the git
+    directory's own layout points to, that maps back to that git directory.
+    Anything else refuses the push.
+    """
+    hook_env = {**env, **_CONTENT_ENV}
+    if _git_text(cwd, ["rev-parse", "--is-bare-repository"], hook_env) == "true":
+        return True, None
+    git_dir_text = _git_text(cwd, ["rev-parse", "--absolute-git-dir"], hook_env)
+    if not git_dir_text:
+        raise ConfigError(f"could not find the repository being pushed from {cwd}")
+    git_dir = Path(git_dir_text).resolve()
+    candidates: list[Path] = []
+    if env.get("GIT_WORK_TREE"):
+        candidates.append((cwd / env["GIT_WORK_TREE"]).resolve())
+    else:
+        toplevel = _git_text(cwd, ["rev-parse", "--show-toplevel"], _git_env())
+        if toplevel:
+            candidates.append(Path(toplevel).resolve())
+        if (git_dir / "commondir").is_file() and (git_dir / "gitdir").is_file():
+            candidates.append(Path((git_dir / "gitdir").read_text(encoding="utf-8").strip()).resolve().parent)
+        elif git_dir.name == ".git":
+            candidates.append(git_dir.parent)
+    for root in candidates:
+        if _maps_to(root, git_dir):
+            return False, root
+    raise ConfigError(f"cannot tell which work tree belongs to {git_dir}; push from inside that work tree")
