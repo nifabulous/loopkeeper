@@ -224,3 +224,32 @@ if __name__ == "__main__":  # pragma: no cover - exercised by shell adapters
         if args.max_bytes is None:
             parser.error("--max-bytes is required unless --validate or --sanitize is used")
         sys.stdout.write(bound_review_output(text, args.max_bytes, args.marker))
+
+
+def summarize_trailer(text: str) -> dict[str, object]:
+    """Summarize the trailer in review text: validity, verdict, findings, counts.
+
+    ``parse_trailer`` is the authority for validity and already normalizes P0
+    to P1. A finding is ``resolved`` only when its state is
+    ``RESOLVED``; every other state counts toward ``newOrOpen``. Invalid or
+    missing trailers summarize as ``valid: False`` with verdict ``UNKNOWN``.
+    """
+    if not isinstance(text, str):
+        raise TypeError("text must be str")
+    counts = {"p1": 0, "p2": 0, "p3": 0, "newOrOpen": 0, "resolved": 0}
+    validation = parse_trailer(text)
+    if not validation.valid or validation.trailer is None:
+        return {"valid": False, "verdict": "UNKNOWN", "findings": [], "counts": counts}
+    findings: list[dict[str, str]] = []
+    for finding in validation.trailer.findings:
+        key = finding.sev.lower()
+        if key in counts:
+            counts[key] += 1
+        if finding.state == "RESOLVED":
+            counts["resolved"] += 1
+        else:
+            counts["newOrOpen"] += 1
+        findings.append(
+            {"sev": finding.sev, "state": finding.state, "file": finding.file, "cat": finding.cat, "id": finding.id}
+        )
+    return {"valid": True, "verdict": validation.trailer.verdict, "findings": findings, "counts": counts}
