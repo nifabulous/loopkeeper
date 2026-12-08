@@ -14,6 +14,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `.env`), and records each run under the local state directory. `--fail-on-p1`
   and `--fail-on-p2` exit 5 when the gate fails.
 - `loopkeeper repos list|add|remove` for the repositories local review knows.
+- `loopkeeper hooks install` installs a managed `pre-push` shim into the
+  repository's active hooks directory. It respects `core.hooksPath`, preserves
+  a custom hook unless `--force`, and never follows or replaces a symlinked one.
+- `loopkeeper hooks pre-push`, run by that shim, blocks direct pushes to
+  `main` (unless `ALLOW_MAIN_PUSH=1`), and blocks every pushed ref without a
+  passing, untruncated committed review of that exact commit: any P1, and any
+  P2 unless `ALLOW_P2_PUSH=1`. Bases are full remote-tracking ref names first,
+  so a local `main` or a ref named `origin/main` cannot stand in for the
+  remote. It reuses a matching run, reviews otherwise, and fails closed when
+  `loopkeeper` is missing, no base branch exists, or its input is oversized.
+- Local review git calls ignore `git replace` objects and grafts, so a review
+  always sees the commits that are pushed.
 - `attestation.sign_caller_attestation`, `review_output.summarize_trailer`, and
   `cli.run_review` with an explicit `ModelConfiguration`.
 
