@@ -6,6 +6,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `loopkeeper local-review`: review local changes without CI. Signs a
+  caller-attested manifest with a local key, reads trusted files from the merge
+  base, runs the review in-process with explicit credentials (never the repo's
+  `.env`), and records each run under the local state directory. `--fail-on-p1`
+  and `--fail-on-p2` exit 5 when the gate fails.
+- `loopkeeper repos list|add|remove` for the repositories local review knows.
+- `attestation.sign_caller_attestation`, `review_output.summarize_trailer`, and
+  `cli.run_review` with an explicit `ModelConfiguration`.
+
 ### Changed
 
 - The deterministic arbiter now waits for five consecutive rounds before

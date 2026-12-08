@@ -1,0 +1,5 @@
+# Trusted context for Loopkeeper reviews: one repository-relative path per line.
+# Files are read from the merge base with your base branch, never from the
+# working tree, and every listed file must exist there.
+# Example (remove the leading "# " to enable):
+# docs/architecture.md

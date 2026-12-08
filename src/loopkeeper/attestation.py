@@ -377,3 +377,46 @@ def verify_caller_attestation(
 
     # The verifier's verify will load and check the key file
     verifier.verify(record, manifest, key_file)
+
+
+def sign_caller_attestation(manifest: Mapping[str, object], key_id: str, secret: bytes) -> dict[str, object]:
+    """Return a copy of *manifest* carrying a caller-attested HMAC record.
+
+    Uses the digest (:func:`unsigned_manifest_digest`) and message that
+    :meth:`AttestationVerifier.verify` checks, so signing and verifying share
+    one canonicalization. Any existing ``trust.verification`` is replaced.
+    """
+    if not isinstance(key_id, str) or not key_id:
+        raise TrustError("key_id must be a non-empty string")
+    if not isinstance(secret, (bytes, bytearray)) or len(secret) < 32:
+        raise TrustError("signing secret must be at least 32 bytes")
+    signed = json.loads(json.dumps(dict(manifest)))
+    trust = signed.get("trust")
+    if not isinstance(trust, dict):
+        raise TrustError("manifest trust must be an object")
+    trust.pop("verification", None)
+    fields: dict[str, str] = {}
+    for name in ("repo", "head_sha", "trusted_revision"):
+        value = trust.get(name)
+        if not isinstance(value, str) or not value:
+            raise TrustError(f"manifest trust.{name} must be a non-empty string")
+        fields[name] = value
+    digest = unsigned_manifest_digest(signed)
+    message = (
+        f"loopkeeper-manifest-v1\n{digest}\n{fields['repo']}\n{fields['head_sha']}\n{fields['trusted_revision']}"
+    ).encode("utf-8")
+    signature = hmac.new(bytes(secret), message, hashlib.sha256).hexdigest()
+    trust["verification"] = {
+        "method": "hmac-sha256",
+        "record": {
+            "schema": 1,
+            "method": "hmac-sha256",
+            "key_id": key_id,
+            "repo": fields["repo"],
+            "head_sha": fields["head_sha"],
+            "trusted_revision": fields["trusted_revision"],
+            "manifest_sha256": digest,
+            "signature": signature,
+        },
+    }
+    return signed

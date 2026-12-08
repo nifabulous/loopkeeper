@@ -10,6 +10,7 @@ EXIT_OK = 0
 EXIT_CONFIG = 2
 EXIT_TRANSPORT = 3
 EXIT_TRUST = 4
+EXIT_GATE = 5  # local-review completed but its severity gate failed
 
 # Aliases per brief
 EXIT_MANIFEST = EXIT_CONFIG
