@@ -341,3 +341,30 @@ def test_error_before_key_resolution_is_redacted(repo, monkeypatch, capsys):
     assert main(["local-review", "--repo", str(repo), "--committed", "--dry-run"]) == 2
     err = capsys.readouterr().err
     assert "local config is corrupt" in err and SECRET_API_KEY not in err
+
+
+# --- 13. user-supplied revisions are never read as git options -------------
+
+
+@pytest.mark.parametrize("value", ["-x", "--git-dir=/tmp", "--output=/tmp/out", "main two", "main\nx", ""])
+def test_unsafe_base_revision_is_refused(repo, value):
+    with pytest.raises(ConfigError, match="not a safe git revision"):
+        resolve_base(repo, value or " ")
+
+
+@pytest.mark.parametrize("value", ["--output=/tmp/out", "-p", "HEAD\x00", "feature x"])
+def test_unsafe_head_revision_is_refused(repo, value):
+    with pytest.raises(ConfigError, match="not a safe git revision"):
+        workspace_mod.collect_diff(repo, resolve_base(repo, None), value, "committed", 80_000)
+
+
+def test_unsafe_revision_flags_exit_with_config_error(repo, model_env, fake_model, capsys):
+    assert main(["local-review", "--repo", str(repo), "--committed", "--base=--git-dir=/tmp"]) == 2
+    assert main(["local-review", "--repo", str(repo), "--committed", "--head=--output=/tmp/x"]) == 2
+    assert capsys.readouterr().err.count("not a safe git revision") == 2
+    assert fake_model.calls == []
+
+
+@pytest.mark.parametrize("value", ["main", "origin/main", "feature~1", "release/v1.2", "a" * 40])
+def test_ordinary_revisions_still_validate(value):
+    assert workspace_mod.check_revision(value, "--base") == value

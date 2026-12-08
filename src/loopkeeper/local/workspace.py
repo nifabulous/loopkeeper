@@ -38,6 +38,9 @@ DIFF_OPTIONS = ("--no-color", "--text", "--no-ext-diff", "--no-textconv")
 # A ref that names HEAD or a commit relative to it (HEAD, HEAD~1, @, @^, ...).
 _HEAD_RELATIVE_RE = re.compile(r"^(?:HEAD|@)(?:[~^].*)?$", re.IGNORECASE)
 
+# A revision from --base or --head: no leading "-" (git would read it as an
+# option), no whitespace or control characters, bounded length.
+_SAFE_REVISION_RE = re.compile(r"^[^-\s\x00-\x1f\x7f][^\s\x00-\x1f\x7f]{0,254}$")
 _UNSAFE_PATH_RE = re.compile(r"[\x00-\x1f\x7f\\:]")
 _OBJECT_SHA_RE = re.compile(r"^[0-9a-f]{40,64}$")
 
@@ -85,13 +88,22 @@ class StagedWorkspace:
     signed: bool
 
 
+def check_revision(value: str, label: str) -> str:
+    """Refuse a user-supplied revision that git could read as an option or that is malformed."""
+    if not _SAFE_REVISION_RE.match(value):
+        raise ConfigError(f"{label} {value!r} is not a safe git revision (no leading '-', spaces or control characters)")
+    return value
+
+
 def resolve_base(root: Path, requested: str | None) -> BaseRef:
     """``--base`` if given, else the first of main, origin/main, master, origin/master that resolves.
 
     Refs relative to HEAD are refused: the trusted revision is the merge base, so a
     HEAD-relative base would let the author's own commits supply the review policy.
     """
-    if requested and _HEAD_RELATIVE_RE.match(requested.strip()):
+    if requested is not None:
+        check_revision(requested, "--base")
+    if requested and _HEAD_RELATIVE_RE.match(requested):
         raise ConfigError(
             f'base ref "{requested}" is relative to HEAD; the trusted review policy would come from your own '
             "commits. Pass the branch you merge into, such as --base main"
@@ -195,6 +207,7 @@ def _lines(text: str | None) -> tuple[str, ...]:
 
 
 def collect_diff(root: Path, base: BaseRef, head_ref: str, mode: str, max_diff_bytes: int) -> CollectedDiff:
+    check_revision(head_ref, "--head")
     head_sha = (run_git(root, ["rev-parse", "--verify", f"{head_ref}^{{commit}}"]) or "").strip()
     current_sha = (run_git(root, ["rev-parse", "HEAD"]) or "").strip()
     if head_ref != "HEAD" and head_sha != current_sha and mode != "committed":
