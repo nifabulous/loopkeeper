@@ -1,0 +1,106 @@
+"""Run store: one directory per review, completed by an atomic ``run.json`` (spec 5.4, 5.5, 5.6b, 5.6c)."""
+
+from __future__ import annotations
+
+import secrets
+from collections.abc import Iterable, Mapping
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ..errors import ConfigError
+from .paths import atomic_write_text, dump_json, ensure_private_dir, load_json_strict
+
+RUN_SCHEMA = 1
+RUN_FIELDS = (
+    "schema",
+    "run_id",
+    "repo_id",
+    "slug",
+    "trigger",
+    "mode",
+    "branch",
+    "head_sha",
+    "tree_sha",
+    "base_ref",
+    "base_sha",
+    "trusted_revision",
+    "changed_files",
+    "diff_truncated",
+    "status",
+    "valid",
+    "verdict",
+    "counts",
+    "started_at",
+    "finished_at",
+    "exit_code",
+    "error",
+)
+TRIGGERS = ("cli", "hook", "dashboard")
+MODES = ("branch", "staged", "committed")
+MAX_ERROR_BYTES = 512
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def new_run_id(now: datetime | None = None) -> str:
+    moment = now or datetime.now(timezone.utc)
+    return f"{moment.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(4)}"
+
+
+def runs_root(state: Path, repo_id: str) -> Path:
+    return state / "repos" / repo_id / "runs"
+
+
+def create_run_dir(state: Path, repo_id: str) -> tuple[str, Path]:
+    root = ensure_private_dir(runs_root(state, repo_id))
+    while True:
+        run_id = new_run_id()
+        path = root / run_id
+        try:
+            path.mkdir(mode=0o700)
+        except FileExistsError:
+            continue
+        return run_id, path
+
+
+def write_run_record(run_dir: Path, record: Mapping[str, object]) -> None:
+    """Write ``run.json`` last and atomically; its presence marks the run complete."""
+    missing = [name for name in RUN_FIELDS if name not in record]
+    extra = sorted(set(record) - set(RUN_FIELDS))
+    if missing or extra:
+        raise ValueError(f"run record fields wrong: missing {missing}, unexpected {extra}")
+    atomic_write_text(run_dir / "run.json", dump_json(dict(record)))
+
+
+def read_run_record(path: Path) -> dict[str, object]:
+    data = load_json_strict(path, "run record")
+    if not isinstance(data, dict) or data.get("schema") != RUN_SCHEMA or set(data) != set(RUN_FIELDS):
+        raise ConfigError(f"run record is corrupt (unexpected fields or schema): {path}")
+    return data
+
+
+def list_runs(state: Path, repo_id: str) -> list[dict[str, object]]:
+    """All completed runs, oldest first. Takes no lock; skips incomplete runs."""
+    root = runs_root(state, repo_id)
+    if not root.is_dir():
+        return []
+    records: list[dict[str, object]] = []
+    for child in sorted(root.iterdir()):
+        if child.is_symlink() or not child.is_dir():
+            continue
+        record_path = child / "run.json"
+        if not record_path.exists() and not record_path.is_symlink():
+            continue
+        records.append(read_run_record(record_path))
+    return records
+
+
+def redact_error(message: object, secret_values: Iterable[str | None]) -> str:
+    """Replace each secret with ``[redacted]`` and cap at 512 UTF-8 bytes."""
+    text = str(message)
+    for value in secret_values:
+        if value:
+            text = text.replace(value, "[redacted]")
+    return text.encode("utf-8")[:MAX_ERROR_BYTES].decode("utf-8", errors="ignore")
