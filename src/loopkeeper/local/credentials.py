@@ -80,16 +80,31 @@ def load_local_config(path: Path) -> dict[str, object]:
     return data
 
 
+def _check_api_key(key: str, source: str) -> str:
+    """Refuse keys with inner whitespace or control characters.
+
+    A key file holding a second line (an old key, a comment) would otherwise reach
+    the HTTP header, whose error quotes the key in an escaped form that redaction
+    cannot match.
+    """
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in key):
+        raise ConfigError(f"API key from {source} contains whitespace or control characters; it must be one token")
+    return key
+
+
 def _read_api_key_file(path: Path, work_tree: Path) -> str:
     resolved = reject_inside_work_tree(path, work_tree, "API key file")
     check_regular_file(resolved, "API key file", private=True)
     raw = resolved.read_bytes()
     if len(raw) > MAX_API_KEY_FILE_BYTES:
         raise ConfigError(f"API key file is larger than {MAX_API_KEY_FILE_BYTES} bytes: {resolved}")
-    key = raw.decode("utf-8", errors="strict").strip()
+    try:
+        key = raw.decode("utf-8", errors="strict").strip()
+    except UnicodeDecodeError:
+        raise ConfigError(f"API key file is not UTF-8: {resolved}") from None
     if not key:
         raise ConfigError(f"API key file is empty: {resolved}")
-    return key
+    return _check_api_key(key, f"API key file {resolved}")
 
 
 def resolve_local_settings(
@@ -99,7 +114,8 @@ def resolve_local_settings(
     work_tree: Path,
 ) -> LocalSettings:
     """Resolve settings, model and API key. Missing model or key is ``None``."""
-    config = load_local_config(reject_inside_work_tree(config_path, work_tree, "local config"))
+    config_resolved = reject_inside_work_tree(config_path, work_tree, "local config")
+    config = load_local_config(config_resolved)
 
     layered: dict[str, str] = dict(LOCAL_DEFAULTS)
     for key, env_key in _ENV_FOR_CONFIG.items():
@@ -123,8 +139,12 @@ def resolve_local_settings(
     if isinstance(key_file_flag, str) and key_file_flag:
         api_key, source = _read_api_key_file(Path(key_file_flag), work_tree), "--api-key-file"
     elif env.get("LOOPKEEPER_API_KEY", "").strip():
-        api_key, source = env["LOOPKEEPER_API_KEY"].strip(), "LOOPKEEPER_API_KEY"
+        api_key, source = _check_api_key(env["LOOPKEEPER_API_KEY"].strip(), "LOOPKEEPER_API_KEY"), "LOOPKEEPER_API_KEY"
     elif "api_key_file" in config:
-        api_key = _read_api_key_file(Path(str(config["api_key_file"])), work_tree)
+        # A relative path is relative to the config file, not to the current directory.
+        configured = Path(str(config["api_key_file"])).expanduser()
+        if not configured.is_absolute():
+            configured = config_resolved.parent / configured
+        api_key = _read_api_key_file(configured, work_tree)
         source = "local config api_key_file"
     return LocalSettings(settings=settings, model=model, api_key=api_key, api_key_source=source)

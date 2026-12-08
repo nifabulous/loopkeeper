@@ -30,7 +30,13 @@ MAX_DIFF_BYTES_LIMIT = 100_000
 MAX_INPUT_BYTES = 120_000
 LOCAL_KEY_ID = "local-default"
 TRUNCATION_NOTICE = "\n\n[truncated local diff at byte cap]\n"
-BASE_CANDIDATES = ("main", "origin/main", "HEAD~1", "HEAD")
+BASE_CANDIDATES = ("main", "origin/main", "master", "origin/master")
+# Diff options that stop repository attributes and user config from changing what
+# the model sees: a committed ``.gitattributes`` with ``-diff`` or a textconv
+# driver, or ``diff.external``, would otherwise replace the patch.
+DIFF_OPTIONS = ("--no-color", "--text", "--no-ext-diff", "--no-textconv")
+# A ref that names HEAD or a commit relative to it (HEAD, HEAD~1, @, @^, ...).
+_HEAD_RELATIVE_RE = re.compile(r"^(?:HEAD|@)(?:[~^].*)?$", re.IGNORECASE)
 
 _UNSAFE_PATH_RE = re.compile(r"[\x00-\x1f\x7f\\:]")
 _OBJECT_SHA_RE = re.compile(r"^[0-9a-f]{40,64}$")
@@ -80,7 +86,16 @@ class StagedWorkspace:
 
 
 def resolve_base(root: Path, requested: str | None) -> BaseRef:
-    """``--base`` if given, else the first of main, origin/main, HEAD~1, HEAD that resolves."""
+    """``--base`` if given, else the first of main, origin/main, master, origin/master that resolves.
+
+    Refs relative to HEAD are refused: the trusted revision is the merge base, so a
+    HEAD-relative base would let the author's own commits supply the review policy.
+    """
+    if requested and _HEAD_RELATIVE_RE.match(requested.strip()):
+        raise ConfigError(
+            f'base ref "{requested}" is relative to HEAD; the trusted review policy would come from your own '
+            "commits. Pass the branch you merge into, such as --base main"
+        )
     candidates = (requested,) if requested else BASE_CANDIDATES
     for candidate in candidates:
         sha = run_git(root, ["rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"], allow_failure=True)
@@ -88,7 +103,10 @@ def resolve_base(root: Path, requested: str | None) -> BaseRef:
             return BaseRef(ref=candidate, sha=sha.strip())
     if requested:
         raise ConfigError(f'base ref "{requested}" not found')
-    raise ConfigError("could not resolve a base revision (tried main, origin/main, HEAD~1, HEAD)")
+    raise ConfigError(
+        "could not resolve a base revision (tried main, origin/main, master, origin/master); "
+        "pass --base with the branch you merge into"
+    )
 
 
 def slice_utf8(text: str, max_bytes: int) -> str:
@@ -144,6 +162,11 @@ def read_trusted_blob(root: Path, revision: str, raw_path: str, *, required: boo
     mode, kind, object_sha = parts
     if entry_path != rel or kind != "blob" or mode not in ("100644", "100755") or not _OBJECT_SHA_RE.match(object_sha):
         raise TrustError(f"trusted path must be a regular non-symlink file blob at {revision}: {rel}")
+    size_text = (run_git(root, ["cat-file", "-s", object_sha]) or "").strip()
+    if not size_text.isdigit():
+        raise TrustError(f"could not read the size of trusted file {rel} at {revision}")
+    if int(size_text) > MAX_INPUT_BYTES:
+        raise ConfigError(f"trusted file {rel} is larger than the {MAX_INPUT_BYTES} byte review input limit")
     content = run_git_bytes(root, ["cat-file", "blob", object_sha])
     return TrustedBlob(rel_path=rel, content=content, sha256=hashlib.sha256(content).hexdigest())
 
@@ -152,8 +175,12 @@ def read_context_entries(root: Path, revision: str) -> list[str]:
     listing = read_trusted_blob(root, revision, CONTEXT_LIST_REL, required=False)
     if listing is None:
         return []
+    try:
+        text = listing.content.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ConfigError(f"trusted file {CONTEXT_LIST_REL} is not UTF-8 at {revision}") from None
     entries: list[str] = []
-    for raw_line in listing.content.decode("utf-8").splitlines():
+    for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
@@ -173,7 +200,7 @@ def collect_diff(root: Path, base: BaseRef, head_ref: str, mode: str, max_diff_b
     if head_ref != "HEAD" and head_sha != current_sha and mode != "committed":
         raise ConfigError("--head for a non-checked-out commit requires --committed")
     branch = (run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"]) or "").strip() if head_sha == current_sha else head_ref
-    merge_base = (run_git(root, ["merge-base", base.ref, head_sha], allow_failure=True) or "").strip()
+    merge_base = (run_git(root, ["merge-base", base.sha, head_sha], allow_failure=True) or "").strip()
     if not merge_base:
         raise ConfigError(
             f"no merge base between {base.ref} and {head_sha[:12]}; refusing to choose a trusted revision"
@@ -184,8 +211,8 @@ def collect_diff(root: Path, base: BaseRef, head_ref: str, mode: str, max_diff_b
         target = [f"{merge_base}...{head_sha}"]
     else:
         target = [merge_base]
-    raw_diff = run_git(root, ["diff", "--no-color", *target]) or ""
-    changed = _lines(run_git(root, ["diff", "--name-only", *target], allow_failure=True))
+    raw_diff = run_git(root, ["diff", *DIFF_OPTIONS, *target]) or ""
+    changed = _lines(run_git(root, ["diff", "--no-ext-diff", "--name-only", *target], allow_failure=True))
     untracked: tuple[str, ...] = ()
     if mode == "branch" and head_sha == current_sha:
         untracked = _lines(run_git(root, ["ls-files", "--others", "--exclude-standard"], allow_failure=True))
@@ -207,8 +234,8 @@ def worktree_snapshot(root: Path) -> str:
     """Digest of HEAD, index and working-tree content, plus untracked file stats."""
     digest = hashlib.sha256()
     digest.update(run_git_bytes(root, ["rev-parse", "HEAD"]))
-    digest.update(run_git_bytes(root, ["diff", "--cached", "--no-color", "--binary"]))
-    digest.update(run_git_bytes(root, ["diff", "--no-color", "--binary"]))
+    digest.update(run_git_bytes(root, ["diff", "--cached", *DIFF_OPTIONS, "--binary"]))
+    digest.update(run_git_bytes(root, ["diff", *DIFF_OPTIONS, "--binary"]))
     for name in _lines(run_git(root, ["ls-files", "--others", "--exclude-standard"], allow_failure=True)):
         try:
             st = os.lstat(root / name)
@@ -228,31 +255,59 @@ def load_trust_key(path: Path, *, create: bool, repair_mode: bool) -> TrustKey |
     if path.is_symlink():
         raise TrustError(f"trust key file must not be a symlink: {path}")
     if path.exists():
-        if repair_mode:
-            os.chmod(path, 0o600)
-        try:
-            parsed = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise TrustError(f"invalid loopkeeper trust key file ({exc.__class__.__name__}): {path}") from None
-        keys = parsed.get("keys") if isinstance(parsed, dict) else None
-        if not isinstance(parsed, dict) or parsed.get("schema") != 1 or not isinstance(keys, dict) or not keys:
-            raise TrustError(f"invalid loopkeeper trust key file: {path}")
-        key_id, encoded = next(iter(keys.items()))
-        try:
-            secret = base64.b64decode(str(encoded), validate=True)
-        except (binascii.Error, ValueError):
-            raise TrustError(f"trust key {key_id!r} is not valid base64: {path}") from None
-        if len(secret) < 32:
-            raise TrustError(f"trust key {key_id!r} must be at least 32 bytes: {path}")
-        return TrustKey(path=path, key_id=str(key_id), secret=secret)
+        return _read_trust_key(path, repair_mode=repair_mode)
     if not create:
         return None
+    return _create_trust_key(path, repair_mode=repair_mode)
+
+
+def _read_trust_key(path: Path, *, repair_mode: bool) -> TrustKey:
+    if path.is_symlink():
+        raise TrustError(f"trust key file must not be a symlink: {path}")
+    if repair_mode:
+        os.chmod(path, 0o600)
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise TrustError(f"invalid loopkeeper trust key file ({exc.__class__.__name__}): {path}") from None
+    keys = parsed.get("keys") if isinstance(parsed, dict) else None
+    if not isinstance(parsed, dict) or parsed.get("schema") != 1 or not isinstance(keys, dict) or not keys:
+        raise TrustError(f"invalid loopkeeper trust key file: {path}")
+    key_id, encoded = next(iter(keys.items()))
+    try:
+        secret = base64.b64decode(str(encoded), validate=True)
+    except (binascii.Error, ValueError):
+        raise TrustError(f"trust key {key_id!r} is not valid base64: {path}") from None
+    if len(secret) < 32:
+        raise TrustError(f"trust key {key_id!r} must be at least 32 bytes: {path}")
+    return TrustKey(path=path, key_id=str(key_id), secret=secret)
+
+
+def _create_trust_key(path: Path, *, repair_mode: bool) -> TrustKey:
+    """Write a new key to a private temporary file, then hard-link it into place.
+
+    ``os.link`` fails if *path* exists, so a concurrent first run either wins or
+    reads the winner's complete file; nobody ever sees a partly written key.
+    """
     ensure_private_dir(path.parent)
     secret = secrets.token_bytes(32)
     payload = json.dumps({"schema": 1, "keys": {LOCAL_KEY_ID: base64.b64encode(secret).decode("ascii")}}, indent=2)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(payload + "\n")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            return _read_trust_key(path, repair_mode=repair_mode)
+    finally:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
     return TrustKey(path=path, key_id=LOCAL_KEY_ID, secret=secret)
 
 

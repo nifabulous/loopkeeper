@@ -7,11 +7,12 @@ import hashlib
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..errors import ConfigError
+from ..errors import ConfigError, TrustError
 from .git import run_git
 from .locks import metadata_lock
 from .paths import atomic_write_text, dump_json, load_json_strict, reject_inside_work_tree, state_dir
@@ -24,9 +25,13 @@ _REPO_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 
 @dataclass(frozen=True)
 class RepoInfo:
+    """``root`` is the work tree being reviewed; ``main_root`` is the main work tree
+    of the shared git directory, so every worktree registers the same path and slug."""
+
     root: Path
     repo_id: str
     slug: str
+    main_root: Path | None = None
 
 
 def utc_now() -> str:
@@ -51,8 +56,9 @@ def resolve_repo(path: Path) -> RepoInfo:
     common = (run_git(root, ["rev-parse", "--git-common-dir"]) or "").strip()
     common_path = (root / common).resolve()
     repo_id = hashlib.sha256(str(common_path).encode("utf-8")).hexdigest()[:16]
+    main_root = common_path.parent if common_path.name == ".git" else root
     remote = run_git(root, ["remote", "get-url", "origin"], allow_failure=True)
-    return RepoInfo(root=root, repo_id=repo_id, slug=parse_repo_slug(remote, root))
+    return RepoInfo(root=root, repo_id=repo_id, slug=parse_repo_slug(remote, main_root), main_root=main_root)
 
 
 def _registry_path(state: Path) -> Path:
@@ -91,7 +97,7 @@ def register(state: Path, info: RepoInfo) -> dict[str, str]:
         repos = load_registry(state)
         existing = repos.get(info.repo_id)
         entry = {
-            "path": str(info.root),
+            "path": str(info.main_root or info.root),
             "slug": info.slug,
             "added_at": existing["added_at"] if existing else utc_now(),
         }
@@ -123,6 +129,15 @@ def add_repos_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def cmd_repos(args: argparse.Namespace) -> int:
+    """Entry point from ``loopkeeper.cli``. Prints a one-line reason before re-raising."""
+    try:
+        return _repos(args)
+    except (ConfigError, TrustError, PermissionError) as exc:
+        print(f"repos: {exc}", file=sys.stderr)
+        raise
+
+
+def _repos(args: argparse.Namespace) -> int:
     state = state_dir(os.environ)
     if args.repos_command == "list":
         repos = load_registry(state)
@@ -136,7 +151,7 @@ def cmd_repos(args: argparse.Namespace) -> int:
         info = resolve_repo(Path(args.repo) if args.repo else Path.cwd())
         reject_inside_work_tree(state, info.root, "state directory")
         register(state, info)
-        print(f"{info.repo_id}  {info.slug}  {info.root}")
+        print(f"{info.repo_id}  {info.slug}  {info.main_root or info.root}")
         return 0
     if not _REPO_ID_RE.match(args.repo_id):
         raise ConfigError(f"not a repository ID: {args.repo_id!r}")

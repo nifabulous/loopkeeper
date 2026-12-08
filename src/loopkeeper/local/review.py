@@ -35,7 +35,7 @@ _EXPECTED_ERRORS = (ConfigError, ManifestError, TrustError, SecurityError, Trans
 
 def add_local_review_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--repo", default=None, help="path inside the repository (default: current directory)")
-    parser.add_argument("--base", default=None, help="base ref (default: main, origin/main, HEAD~1, HEAD)")
+    parser.add_argument("--base", default=None, help="base ref (default: main, origin/main, master, origin/master)")
     parser.add_argument("--head", default="HEAD", help="revision to review (default: HEAD)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--staged", dest="mode", action="store_const", const="staged", help="review the index")
@@ -61,7 +61,12 @@ def add_local_review_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true")
 
 
-def gate_failed(gate: str | None, counts: Mapping[str, int]) -> bool:
+def gate_failed(gate: str | None, counts: Mapping[str, int], *, valid: bool = True) -> bool:
+    """True when an active gate blocks. A review without a valid trailer always blocks."""
+    if gate is None:
+        return False
+    if not valid:
+        return True
     if gate == "p1":
         return counts.get("p1", 0) > 0
     if gate == "p2":
@@ -213,7 +218,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str]) -> int:
             record.update(
                 finished_at=utc_now(),
                 exit_code=exit_code_for_exception(exc),
-                error=redact_error(exc, [local.api_key]),
+                error=_error_text(exc, local.api_key),
             )
             write_run_record(run_dir, record)
             raise
@@ -221,10 +226,13 @@ def _review(args: argparse.Namespace, env: Mapping[str, str]) -> int:
         summary = summarize_trailer(review_md)
         counts = summary["counts"]
         assert isinstance(counts, dict)
-        exit_code = EXIT_GATE if gate_failed(args.gate, counts) else 0
+        valid = bool(trailer.get("valid")) and bool(summary["valid"])
+        exit_code = EXIT_GATE if gate_failed(args.gate, counts, valid=valid) else 0
+        if args.gate is not None and not valid:
+            print("local-review: no valid verdict trailer in the review; the gate fails closed", file=sys.stderr)
         record.update(
             status=str(trailer.get("status", "unknown")),
-            valid=bool(trailer.get("valid")) and bool(summary["valid"]),
+            valid=valid,
             verdict=summary["verdict"],
             counts=counts,
             finished_at=utc_now(),
@@ -243,10 +251,24 @@ def _review(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     return exit_code
 
 
+def _error_text(exc: BaseException, api_key: str | None) -> str:
+    """Message for an expected error (redacted); only the class name for anything else.
+
+    An unexpected exception can quote request data in an escaped form that
+    exact-match redaction cannot find, so its message is never stored.
+    """
+    if isinstance(exc, _EXPECTED_ERRORS):
+        return redact_error(exc, [api_key])
+    return f"unexpected {exc.__class__.__name__}"
+
+
 def cmd_local_review(args: argparse.Namespace) -> int:
     """Entry point from ``loopkeeper.cli``. Prints a one-line reason before re-raising."""
     try:
         return _review(args, dict(os.environ))
     except _EXPECTED_ERRORS as exc:
         print(f"local-review: {exc}", file=sys.stderr)
+        raise
+    except Exception as exc:
+        print(f"local-review: {_error_text(exc, None)}", file=sys.stderr)
         raise

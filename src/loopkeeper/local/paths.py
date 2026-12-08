@@ -49,8 +49,16 @@ def default_trust_key_file(env: Mapping[str, str]) -> Path:
 
 
 def reject_inside_work_tree(path: Path, work_tree: Path, label: str) -> Path:
-    """Resolve *path* and refuse it if it is the work tree or inside it."""
-    resolved = path.expanduser().resolve()
+    """Resolve *path* and refuse it if it is the work tree or inside it.
+
+    The final component must not be a symlink: it is checked before resolving,
+    because the later regular-file checks only ever see the resolved target.
+    Symlinked parent directories (for example a dotfiles ``~/.config``) are allowed.
+    """
+    expanded = path.expanduser()
+    if expanded.is_symlink():
+        raise ConfigError(f"{label} must not be a symlink: {expanded}")
+    resolved = expanded.resolve()
     root = work_tree.resolve()
     if resolved == root or root in resolved.parents:
         raise ConfigError(f"{label} must be outside the reviewed work tree: {resolved}")
@@ -58,13 +66,30 @@ def reject_inside_work_tree(path: Path, work_tree: Path, label: str) -> Path:
 
 
 def ensure_private_dir(path: Path) -> Path:
-    """Create *path* (and parents) and make it mode 0700. Refuses symlinks."""
+    """Create *path* and any missing parents with mode 0700. Refuses symlinks.
+
+    Only directories created here are chmodded; an existing directory keeps its
+    mode, so pointing an override at ``$HOME`` or a shared folder never changes it.
+    """
     if path.is_symlink():
         raise ConfigError(f"refusing symlinked directory: {path}")
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    missing: list[Path] = []
+    current = path
+    while not current.exists() and not current.is_symlink():
+        missing.append(current)
+        if current.parent == current:
+            break
+        current = current.parent
+    for directory in reversed(missing):
+        try:
+            directory.mkdir(mode=0o700)
+        except FileExistsError:
+            continue
+        os.chmod(directory, 0o700)
+    if path.is_symlink():
+        raise ConfigError(f"refusing symlinked directory: {path}")
     if not path.is_dir():
         raise ConfigError(f"not a directory: {path}")
-    os.chmod(path, 0o700)
     return path
 
 

@@ -45,8 +45,9 @@ def utc_now() -> str:
 
 
 def new_run_id(now: datetime | None = None) -> str:
+    """``<UTC yyyymmddThhmmssffffffZ>-<8 hex>``: microseconds keep same-second runs in order."""
     moment = now or datetime.now(timezone.utc)
-    return f"{moment.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(4)}"
+    return f"{moment.strftime('%Y%m%dT%H%M%S%fZ')}-{secrets.token_hex(4)}"
 
 
 def runs_root(state: Path, repo_id: str) -> Path:
