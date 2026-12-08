@@ -96,6 +96,31 @@ def test_push_input_at_the_cap_is_read_and_over_it_is_refused():
         read_push_input(io.BytesIO(exact + b"\n"))
 
 
+class _ShortReads(io.RawIOBase):
+    """A stream whose read() returns at most *chunk* bytes, as a pipe may."""
+
+    def __init__(self, data: bytes, chunk: int):
+        self._data, self._chunk = data, chunk
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        take = self._chunk if size < 0 else min(size, self._chunk)
+        part, self._data = self._data[:take], self._data[take:]
+        return part
+
+
+def test_short_reads_are_collected_until_the_end():
+    lines = "".join(_line(f"refs/heads/b{i}", f"{i:040x}") for i in range(50))
+    assert read_push_input(_ShortReads(lines.encode(), 7)) == lines
+
+
+def test_short_reads_over_the_cap_are_refused():
+    with pytest.raises(ConfigError, match="larger than"):
+        read_push_input(_ShortReads(b"x" * (MAX_PUSH_INPUT_BYTES + 10), 65_536))
+
+
 def test_push_input_cap_counts_bytes_not_characters():
     with pytest.raises(ConfigError, match="larger than"):
         read_push_input(io.BytesIO("é".encode() * (MAX_PUSH_INPUT_BYTES // 2 + 1)))

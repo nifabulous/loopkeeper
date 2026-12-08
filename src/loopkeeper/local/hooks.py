@@ -215,9 +215,16 @@ def read_push_input(stream: BinaryIO) -> str:
 
     Reading less would silently drop the refs after the cut, so an oversized
     input blocks the push instead. Bytes that are not UTF-8 (a ref name in
-    another encoding) are replaced rather than failing the decode.
+    another encoding) are replaced rather than failing the decode. A stream may
+    return fewer bytes than asked before its end, so reads repeat until end of
+    input or one byte past the cap.
     """
-    data = stream.read(MAX_PUSH_INPUT_BYTES + 1)
+    data = bytearray()
+    while len(data) <= MAX_PUSH_INPUT_BYTES:
+        chunk = stream.read(MAX_PUSH_INPUT_BYTES + 1 - len(data))
+        if not chunk:
+            break
+        data.extend(chunk)
     if len(data) > MAX_PUSH_INPUT_BYTES:
         raise ConfigError(f"pre-push input is larger than {MAX_PUSH_INPUT_BYTES} bytes; push fewer refs at once")
     return data.decode("utf-8", errors="replace")
