@@ -1,0 +1,369 @@
+"""Stage a review workspace from git: diff, trusted blobs, signed manifest (spec 6.1 to 6.6).
+
+Ported from player-stat-app ``scripts/local-loopkeeper-review.js``. Trusted
+files are read only from the merge base via ``git ls-tree`` and
+``git cat-file``, never from the working tree.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import json
+import os
+import posixpath
+import re
+import secrets
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ..attestation import sign_caller_attestation
+from ..errors import ConfigError, TrustError
+from .git import run_git, run_git_bytes
+from .paths import ensure_private_dir
+
+POLICY_REL = ".github/codex/review-policy.md"
+CONTEXT_LIST_REL = ".github/codex/context-files.txt"
+DEFAULT_MAX_DIFF_BYTES = 80_000
+MAX_DIFF_BYTES_LIMIT = 100_000
+MAX_INPUT_BYTES = 120_000
+LOCAL_KEY_ID = "local-default"
+TRUNCATION_NOTICE = "\n\n[truncated local diff at byte cap]\n"
+BASE_CANDIDATES = ("main", "origin/main", "HEAD~1", "HEAD")
+
+_UNSAFE_PATH_RE = re.compile(r"[\x00-\x1f\x7f\\:]")
+_OBJECT_SHA_RE = re.compile(r"^[0-9a-f]{40,64}$")
+
+
+@dataclass(frozen=True)
+class BaseRef:
+    ref: str
+    sha: str
+
+
+@dataclass(frozen=True)
+class CollectedDiff:
+    branch: str
+    head_sha: str
+    tree_sha: str | None
+    trusted_revision: str
+    diff: str
+    diff_truncated: bool
+    changed_files: tuple[str, ...]
+    untracked_files: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class TrustedBlob:
+    rel_path: str
+    content: bytes
+    sha256: str
+
+
+@dataclass(frozen=True)
+class TrustKey:
+    path: Path
+    key_id: str
+    secret: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
+class StagedWorkspace:
+    manifest_path: Path
+    trusted_root: Path
+    untrusted_root: Path
+    manifest: dict[str, object]
+    collected: CollectedDiff
+    context_files: tuple[str, ...]
+    signed: bool
+
+
+def resolve_base(root: Path, requested: str | None) -> BaseRef:
+    """``--base`` if given, else the first of main, origin/main, HEAD~1, HEAD that resolves."""
+    candidates = (requested,) if requested else BASE_CANDIDATES
+    for candidate in candidates:
+        sha = run_git(root, ["rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"], allow_failure=True)
+        if sha and sha.strip():
+            return BaseRef(ref=candidate, sha=sha.strip())
+    if requested:
+        raise ConfigError(f'base ref "{requested}" not found')
+    raise ConfigError("could not resolve a base revision (tried main, origin/main, HEAD~1, HEAD)")
+
+
+def slice_utf8(text: str, max_bytes: int) -> str:
+    data = text.encode("utf-8")
+    if len(data) <= max_bytes:
+        return text
+    end = max_bytes
+    while end > 0 and (data[end] & 0xC0) == 0x80:
+        end -= 1
+    return data[:end].decode("utf-8")
+
+
+def bound_utf8(text: str, max_bytes: int) -> tuple[str, bool]:
+    """Cap *text* at *max_bytes* on a character boundary, notice included."""
+    if len(text.encode("utf-8")) <= max_bytes:
+        return text, False
+    notice_bytes = len(TRUNCATION_NOTICE.encode("utf-8"))
+    if max_bytes <= notice_bytes:
+        return slice_utf8(TRUNCATION_NOTICE.lstrip(), max_bytes), True
+    return slice_utf8(text, max_bytes - notice_bytes) + TRUNCATION_NOTICE, True
+
+
+def normalize_safe_rel_path(raw: object) -> str:
+    """Accept only canonical, relative, forward-slash repository paths."""
+    rel = str(raw or "").strip()
+    if not rel:
+        raise TrustError("trusted path must be non-empty")
+    if _UNSAFE_PATH_RE.search(rel) or rel.startswith("/"):
+        raise TrustError(f"unsafe trusted path: {rel}")
+    if any(segment in ("", ".", "..") for segment in rel.split("/")):
+        raise TrustError(f"path traversal is not allowed in trusted path: {rel}")
+    if posixpath.normpath(rel) != rel:
+        raise TrustError(f"non-canonical trusted path: {rel}")
+    return rel
+
+
+def read_trusted_blob(root: Path, revision: str, raw_path: str, *, required: bool = True) -> TrustedBlob | None:
+    """Read a regular-file blob at *revision*. Symlinks and trees are refused."""
+    rel = normalize_safe_rel_path(raw_path)
+    listing = run_git_bytes(root, ["ls-tree", "-z", revision, "--", rel]).decode("utf-8", errors="replace")
+    entry = next((item for item in listing.split("\0") if item), None)
+    if entry is None:
+        if not required:
+            return None
+        raise ConfigError(
+            f"trusted file {rel} not found at {revision}; commit it and merge it into the base branch "
+            "(reviews read setup files from the merge base, not the working tree)"
+        )
+    meta, _, entry_path = entry.partition("\t")
+    parts = meta.split()
+    if len(parts) != 3:
+        raise TrustError(f"unexpected ls-tree output for trusted path: {rel}")
+    mode, kind, object_sha = parts
+    if entry_path != rel or kind != "blob" or mode not in ("100644", "100755") or not _OBJECT_SHA_RE.match(object_sha):
+        raise TrustError(f"trusted path must be a regular non-symlink file blob at {revision}: {rel}")
+    content = run_git_bytes(root, ["cat-file", "blob", object_sha])
+    return TrustedBlob(rel_path=rel, content=content, sha256=hashlib.sha256(content).hexdigest())
+
+
+def read_context_entries(root: Path, revision: str) -> list[str]:
+    listing = read_trusted_blob(root, revision, CONTEXT_LIST_REL, required=False)
+    if listing is None:
+        return []
+    entries: list[str] = []
+    for raw_line in listing.content.decode("utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        rel = normalize_safe_rel_path(line)
+        if rel not in entries:
+            entries.append(rel)
+    return entries
+
+
+def _lines(text: str | None) -> tuple[str, ...]:
+    return tuple(line for line in (text or "").splitlines() if line)
+
+
+def collect_diff(root: Path, base: BaseRef, head_ref: str, mode: str, max_diff_bytes: int) -> CollectedDiff:
+    head_sha = (run_git(root, ["rev-parse", "--verify", f"{head_ref}^{{commit}}"]) or "").strip()
+    current_sha = (run_git(root, ["rev-parse", "HEAD"]) or "").strip()
+    if head_ref != "HEAD" and head_sha != current_sha and mode != "committed":
+        raise ConfigError("--head for a non-checked-out commit requires --committed")
+    branch = (run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"]) or "").strip() if head_sha == current_sha else head_ref
+    merge_base = (run_git(root, ["merge-base", base.ref, head_sha], allow_failure=True) or "").strip()
+    if not merge_base:
+        raise ConfigError(
+            f"no merge base between {base.ref} and {head_sha[:12]}; refusing to choose a trusted revision"
+        )
+    if mode == "staged":
+        target = ["--cached"]
+    elif mode == "committed":
+        target = [f"{merge_base}...{head_sha}"]
+    else:
+        target = [merge_base]
+    raw_diff = run_git(root, ["diff", "--no-color", *target]) or ""
+    changed = _lines(run_git(root, ["diff", "--name-only", *target], allow_failure=True))
+    untracked: tuple[str, ...] = ()
+    if mode == "branch" and head_sha == current_sha:
+        untracked = _lines(run_git(root, ["ls-files", "--others", "--exclude-standard"], allow_failure=True))
+    tree_sha = (run_git(root, ["rev-parse", f"{head_sha}^{{tree}}"]) or "").strip() if mode == "committed" else None
+    diff, truncated = bound_utf8(raw_diff, max_diff_bytes)
+    return CollectedDiff(
+        branch=branch,
+        head_sha=head_sha,
+        tree_sha=tree_sha,
+        trusted_revision=merge_base,
+        diff=diff,
+        diff_truncated=truncated,
+        changed_files=changed,
+        untracked_files=untracked,
+    )
+
+
+def worktree_snapshot(root: Path) -> str:
+    """Digest of HEAD, index and working-tree content, plus untracked file stats."""
+    digest = hashlib.sha256()
+    digest.update(run_git_bytes(root, ["rev-parse", "HEAD"]))
+    digest.update(run_git_bytes(root, ["diff", "--cached", "--no-color", "--binary"]))
+    digest.update(run_git_bytes(root, ["diff", "--no-color", "--binary"]))
+    for name in _lines(run_git(root, ["ls-files", "--others", "--exclude-standard"], allow_failure=True)):
+        try:
+            st = os.lstat(root / name)
+            digest.update(f"{name}\0{st.st_size}\0{st.st_mtime_ns}\n".encode("utf-8"))
+        except FileNotFoundError:
+            digest.update(f"{name}\0missing\n".encode("utf-8"))
+    return digest.hexdigest()
+
+
+def load_trust_key(path: Path, *, create: bool, repair_mode: bool) -> TrustKey | None:
+    """Read (or with *create*, make) the local HMAC key file.
+
+    The file format is ``{"schema": 1, "keys": {id: base64}}`` with a secret of
+    at least 32 bytes. With *repair_mode*, an existing file is chmodded to 0600,
+    as the JavaScript reference did. Without *create*, an absent file gives None.
+    """
+    if path.is_symlink():
+        raise TrustError(f"trust key file must not be a symlink: {path}")
+    if path.exists():
+        if repair_mode:
+            os.chmod(path, 0o600)
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise TrustError(f"invalid loopkeeper trust key file ({exc.__class__.__name__}): {path}") from None
+        keys = parsed.get("keys") if isinstance(parsed, dict) else None
+        if not isinstance(parsed, dict) or parsed.get("schema") != 1 or not isinstance(keys, dict) or not keys:
+            raise TrustError(f"invalid loopkeeper trust key file: {path}")
+        key_id, encoded = next(iter(keys.items()))
+        try:
+            secret = base64.b64decode(str(encoded), validate=True)
+        except (binascii.Error, ValueError):
+            raise TrustError(f"trust key {key_id!r} is not valid base64: {path}") from None
+        if len(secret) < 32:
+            raise TrustError(f"trust key {key_id!r} must be at least 32 bytes: {path}")
+        return TrustKey(path=path, key_id=str(key_id), secret=secret)
+    if not create:
+        return None
+    ensure_private_dir(path.parent)
+    secret = secrets.token_bytes(32)
+    payload = json.dumps({"schema": 1, "keys": {LOCAL_KEY_ID: base64.b64encode(secret).decode("ascii")}}, indent=2)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(payload + "\n")
+    return TrustKey(path=path, key_id=LOCAL_KEY_ID, secret=secret)
+
+
+def build_manifest(
+    *, repo: str, head_sha: str, trusted_revision: str, context_files: list[str], max_output_bytes: int
+) -> dict[str, object]:
+    return {
+        "manifest": 1,
+        "kind": "review",
+        "trust": {"mode": "caller-attested", "repo": repo, "head_sha": head_sha, "trusted_revision": trusted_revision},
+        "trusted": {"policy": "review-policy.md", "contract": None, "context_files": list(context_files)},
+        "untrusted": {"metadata": "metadata.json", "diff": "diff.patch"},
+        "limits": {"max_input_bytes": MAX_INPUT_BYTES, "max_output_bytes": max_output_bytes},
+    }
+
+
+def _write_confined(root: Path, rel: str, content: bytes) -> None:
+    safe = normalize_safe_rel_path(rel)
+    base = root.resolve()
+    dest = (base / safe).resolve()
+    if base not in dest.parents:
+        raise TrustError(f"trusted destination escapes root: {safe}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(dest, "xb") as handle:
+            handle.write(content)
+    except FileExistsError:
+        raise ConfigError(f"duplicate trusted path in workspace: {safe}") from None
+
+
+def _collect_stable(root: Path, base: BaseRef, head_ref: str, mode: str, max_diff_bytes: int) -> CollectedDiff:
+    """Collect the diff; for branch/staged mode, retry once if the work tree moves (spec 6.4a)."""
+    for attempt in range(2):
+        before = worktree_snapshot(root) if mode != "committed" else None
+        collected = collect_diff(root, base, head_ref, mode, max_diff_bytes)
+        if before is None or worktree_snapshot(root) == before:
+            return collected
+        if attempt == 1:
+            break
+    raise ConfigError("the work tree changed while the diff was collected; try again when it is idle")
+
+
+def stage_workspace(
+    *,
+    root: Path,
+    work_dir: Path,
+    repo_slug: str,
+    base: BaseRef,
+    head_ref: str,
+    mode: str,
+    max_diff_bytes: int,
+    max_output_bytes: int,
+    key: TrustKey | None,
+) -> StagedWorkspace:
+    """Write trusted/, untrusted/ and manifest.json under *work_dir*; sign when *key* is given."""
+    collected = _collect_stable(root, base, head_ref, mode, max_diff_bytes)
+    if not collected.diff.strip():
+        hint = ""
+        if collected.untracked_files:
+            hint = f" (untracked files exist: {', '.join(collected.untracked_files)}; stage them with git add)"
+        raise ConfigError(f"no diff found ({mode} against {base.ref}){hint}")
+
+    trusted_root = work_dir / "trusted"
+    untrusted_root = work_dir / "untrusted"
+    trusted_root.mkdir(parents=True, exist_ok=True)
+    untrusted_root.mkdir(parents=True, exist_ok=True)
+
+    policy = read_trusted_blob(root, collected.trusted_revision, POLICY_REL)
+    assert policy is not None
+    _write_confined(trusted_root, "review-policy.md", policy.content)
+    trusted_hashes = {"review-policy.md": policy.sha256}
+    context_files: list[str] = []
+    for rel in read_context_entries(root, collected.trusted_revision):
+        blob = read_trusted_blob(root, collected.trusted_revision, rel)
+        assert blob is not None
+        _write_confined(trusted_root, blob.rel_path, blob.content)
+        context_files.append(blob.rel_path)
+        trusted_hashes[blob.rel_path] = blob.sha256
+
+    metadata = {
+        "source": "loopkeeper local-review",
+        "mode": mode,
+        "baseRef": base.ref,
+        "branch": collected.branch,
+        "headSha": collected.head_sha,
+        "trustedRevision": collected.trusted_revision,
+        "trustedHashes": trusted_hashes,
+        "changedFiles": list(collected.changed_files),
+        "untrackedFiles": list(collected.untracked_files),
+        "diffTruncated": collected.diff_truncated,
+    }
+    (untrusted_root / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    (untrusted_root / "diff.patch").write_text(collected.diff, encoding="utf-8")
+
+    manifest = build_manifest(
+        repo=repo_slug,
+        head_sha=collected.head_sha,
+        trusted_revision=collected.trusted_revision,
+        context_files=context_files,
+        max_output_bytes=max_output_bytes,
+    )
+    if key is not None:
+        manifest = sign_caller_attestation(manifest, key.key_id, key.secret)
+    manifest_path = work_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return StagedWorkspace(
+        manifest_path=manifest_path,
+        trusted_root=trusted_root,
+        untrusted_root=untrusted_root,
+        manifest=manifest,
+        collected=collected,
+        context_files=tuple(context_files),
+        signed=key is not None,
+    )
