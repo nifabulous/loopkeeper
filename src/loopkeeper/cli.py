@@ -18,12 +18,16 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from . import __version__
 from .errors import ConfigError, ManifestError, SecurityError, TrustError
 from .exit_codes import EXIT_CONFIG, EXIT_TRANSPORT, EXIT_TRUST
+
+if TYPE_CHECKING:
+    from .model_binding import Settings
 
 # TransportError may be imported from errors or transport; both alias the same
 try:
@@ -166,11 +170,38 @@ def _require_model_configuration(slot: str):
     return model, settings, api_key
 
 
+@dataclass(frozen=True)
+class ModelConfiguration:
+    """Explicit model binding for :func:`run_review`.
+
+    Lets an in-process caller (``local-review``) supply the model, settings
+    and API key without writing the key into ``os.environ``.
+    """
+
+    model: str
+    settings: Settings
+    api_key: str = field(repr=False)
+
+
 # ---------------------------------------------------------------------------
 # Command handlers
 # ---------------------------------------------------------------------------
 
-def _cmd_review(args: argparse.Namespace) -> int:
+def run_review(
+    *,
+    manifest_path: Path,
+    trusted_root: Path,
+    untrusted_root: Path,
+    output_dir: Path,
+    key_file: Path | None,
+    model_config: ModelConfiguration | None = None,
+) -> int:
+    """Run one review and write ``review.md`` and ``trailer.json`` to *output_dir*.
+
+    ``key_file`` is required for caller-attested manifests. With
+    ``model_config`` None the model binding comes from the process
+    environment, exactly as ``loopkeeper review`` always has.
+    """
     # Lazy imports to avoid loading for --version
     from .artifacts import Provenance, render_artifact, write_artifacts
     from .manifest import load_manifest
@@ -179,10 +210,6 @@ def _cmd_review(args: argparse.Namespace) -> int:
     from .schema import parse_trailer
     from .prompt import render_review_prompt, UntrustedArtifacts
     from .redaction import RedactionResult, sanitize_with_metadata
-
-    manifest_path = Path(args.manifest)
-    output_dir = _get_output_dir(args)
-    trusted_root, untrusted_root = _resolve_roots(args, manifest_path)
 
     # Load manifest (may raise ManifestError/TrustError)
     manifest = load_manifest(manifest_path, trusted_root, untrusted_root)
@@ -200,7 +227,6 @@ def _cmd_review(args: argparse.Namespace) -> int:
 
     # Verify attestation if caller-attested
     if trust_mode == "caller-attested":
-        key_file = _get_key_file(args)
         if key_file is None:
             raise TrustError("LOOPKEEPER_TRUST_KEY_FILE is not set (protected key file required)")
         verification = trust.get("verification")
@@ -243,7 +269,10 @@ def _cmd_review(args: argparse.Namespace) -> int:
     )
     prompt = render_review_prompt(policy, redaction, artifacts_untrusted)
 
-    model, settings, api_key = _require_model_configuration("review")
+    if model_config is None:
+        model, settings, api_key = _require_model_configuration("review")
+    else:
+        model, settings, api_key = model_config.model, model_config.settings, model_config.api_key
 
     transport_config = TransportConfig(
         api_style=settings.api_style,
@@ -321,6 +350,19 @@ def _cmd_review(args: argparse.Namespace) -> int:
 
     write_artifacts(output_dir, artifacts_to_write)
     return 0
+
+
+def _cmd_review(args: argparse.Namespace) -> int:
+    manifest_path = Path(args.manifest)
+    output_dir = _get_output_dir(args)
+    trusted_root, untrusted_root = _resolve_roots(args, manifest_path)
+    return run_review(
+        manifest_path=manifest_path,
+        trusted_root=trusted_root,
+        untrusted_root=untrusted_root,
+        output_dir=output_dir,
+        key_file=_get_key_file(args),
+    )
 
 
 def _cmd_triage(args: argparse.Namespace) -> int:
