@@ -536,6 +536,17 @@ def parse_history(value: object) -> History:
                 # If validation not already valid, synthesize
                 if validation is None or not validation.valid:
                     validation = TrailerValidation(valid=True, trailer=t, error_code=None, diagnostic="")
+                elif validation.trailer is None:
+                    # A valid validation record never carries findings
+                    # (_parse_validation_dict drops them), so attach the round's
+                    # explicit trailer. Without this, render_history output
+                    # re-parses with no findings and can arbitrate to MERGE-CLEAN.
+                    validation = TrailerValidation(
+                        valid=True,
+                        trailer=t,
+                        error_code=validation.error_code,
+                        diagnostic=validation.diagnostic,
+                    )
             # Check invalid identity at round level (if validation trail has findings with bad fields, already handled)
             # Enforce invalid rounds contain no findings
             if kind == "invalid":

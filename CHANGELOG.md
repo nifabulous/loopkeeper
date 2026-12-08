@@ -20,6 +20,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   workflow receives an explicit PR number per matrix job and no longer relies
   on the first association in the event payload.
 
+### Fixed
+
+- History parsing kept a valid round's validation but dropped its explicit
+  trailer, so a history written by `render_history` and read back lost its
+  findings and could arbitrate an open P1 to `MERGE-CLEAN`.
+
 ## [0.1.1] - 2026-09-01
 
 Patch release following the staged dogfood gate. The package behaviour is
