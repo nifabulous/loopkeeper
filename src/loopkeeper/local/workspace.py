@@ -15,6 +15,7 @@ import os
 import posixpath
 import re
 import secrets
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,6 +33,10 @@ LOCAL_KEY_ID = "local-default"
 # Changed and untracked file lists go into the review input and the run record,
 # so both the raw git output and the number of entries are capped.
 MAX_FILE_LIST_BYTES = 256 * 1024
+# Trusted inputs: at most this many context files, and the policy plus all
+# context files together may not exceed MAX_INPUT_BYTES.
+MAX_CONTEXT_FILES = 64
+MAX_TRUST_KEY_BYTES = 64 * 1024
 MAX_LISTED_FILES = 1000
 TRUNCATION_NOTICE = "\n\n[truncated local diff at byte cap]\n"
 BASE_CANDIDATES = ("main", "origin/main", "master", "origin/master")
@@ -160,8 +165,14 @@ def normalize_safe_rel_path(raw: object) -> str:
     return rel
 
 
-def read_trusted_blob(root: Path, revision: str, raw_path: str, *, required: bool = True) -> TrustedBlob | None:
-    """Read a regular-file blob at *revision*. Symlinks and trees are refused."""
+def read_trusted_blob(
+    root: Path, revision: str, raw_path: str, *, required: bool = True, max_bytes: int = MAX_INPUT_BYTES
+) -> TrustedBlob | None:
+    """Read a regular-file blob at *revision*. Symlinks and trees are refused.
+
+    The blob's size is checked against *max_bytes* (the trusted input budget left)
+    before its content is read.
+    """
     rel = normalize_safe_rel_path(raw_path)
     listing = run_git_bytes(root, ["ls-tree", "-z", revision, "--", rel]).decode("utf-8", errors="replace")
     entry = next((item for item in listing.split("\0") if item), None)
@@ -182,8 +193,11 @@ def read_trusted_blob(root: Path, revision: str, raw_path: str, *, required: boo
     size_text = (run_git(root, ["cat-file", "-s", object_sha]) or "").strip()
     if not size_text.isdigit():
         raise TrustError(f"could not read the size of trusted file {rel} at {revision}")
-    if int(size_text) > MAX_INPUT_BYTES:
-        raise ConfigError(f"trusted file {rel} is larger than the {MAX_INPUT_BYTES} byte review input limit")
+    if int(size_text) > max_bytes:
+        raise ConfigError(
+            f"trusted file {rel} is larger than the {max_bytes} bytes left of the {MAX_INPUT_BYTES} byte "
+            "trusted input limit (review policy plus context files)"
+        )
     content = run_git_bytes(root, ["cat-file", "blob", object_sha])
     return TrustedBlob(rel_path=rel, content=content, sha256=hashlib.sha256(content).hexdigest())
 
@@ -204,6 +218,10 @@ def read_context_entries(root: Path, revision: str) -> list[str]:
         rel = normalize_safe_rel_path(line)
         if rel not in entries:
             entries.append(rel)
+            if len(entries) > MAX_CONTEXT_FILES:
+                raise ConfigError(
+                    f"trusted file {CONTEXT_LIST_REL} lists more than {MAX_CONTEXT_FILES} context files at {revision}"
+                )
     return entries
 
 
@@ -213,9 +231,9 @@ def _lines(text: str | None) -> tuple[str, ...]:
 
 def _capped_file_list(root: Path, args: list[str]) -> tuple[tuple[str, ...], bool]:
     """At most MAX_LISTED_FILES names from a NUL-separated git listing, and whether it was cut."""
-    data, truncated = run_git_capped(root, [*args, "-z"], MAX_FILE_LIST_BYTES, allow_failure=True)
-    if data is None:
-        return (), False
+    # A failed listing raises: an empty list would read as "no such files".
+    data, truncated = run_git_capped(root, [*args, "-z"], MAX_FILE_LIST_BYTES)
+    assert data is not None
     names = data.split(b"\0")
     if truncated:
         names = names[:-1]  # the last name may be cut mid-path
@@ -313,14 +331,40 @@ def load_trust_key(path: Path, *, create: bool, repair_mode: bool) -> TrustKey |
     return _create_trust_key(path, repair_mode=repair_mode)
 
 
+def _read_key_bytes(path: Path, *, repair_mode: bool) -> bytes:
+    """Read a private, regular, non-symlink key file, at most MAX_TRUST_KEY_BYTES.
+
+    It is opened with O_NOFOLLOW and O_NONBLOCK and checked with fstat on the
+    open descriptor, so a FIFO, device or swapped-in link is refused, never read.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise TrustError(f"trust key file is unreadable ({exc.__class__.__name__}), or is a symlink: {path}") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise TrustError(f"trust key file must be a regular file: {path}")
+        if repair_mode and st.st_mode & 0o077:
+            os.fchmod(fd, 0o600)
+        elif st.st_mode & 0o077:
+            raise TrustError(f"trust key file must not be readable by group or others (chmod 600): {path}")
+        data = os.read(fd, MAX_TRUST_KEY_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(data) > MAX_TRUST_KEY_BYTES:
+        raise TrustError(f"trust key file is larger than {MAX_TRUST_KEY_BYTES} bytes: {path}")
+    return data
+
+
 def _read_trust_key(path: Path, *, repair_mode: bool) -> TrustKey:
     if path.is_symlink():
         raise TrustError(f"trust key file must not be a symlink: {path}")
-    if repair_mode:
-        os.chmod(path, 0o600)
+    raw = _read_key_bytes(path, repair_mode=repair_mode)
     try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise TrustError(f"invalid loopkeeper trust key file ({exc.__class__.__name__}): {path}") from None
     keys = parsed.get("keys") if isinstance(parsed, dict) else None
     if not isinstance(parsed, dict) or parsed.get("schema") != 1 or not isinstance(keys, dict) or not keys:
@@ -431,10 +475,12 @@ def stage_workspace(
     assert policy is not None
     _write_confined(trusted_root, "review-policy.md", policy.content)
     trusted_hashes = {"review-policy.md": policy.sha256}
+    remaining = MAX_INPUT_BYTES - len(policy.content)
     context_files: list[str] = []
     for rel in read_context_entries(root, collected.trusted_revision):
-        blob = read_trusted_blob(root, collected.trusted_revision, rel)
+        blob = read_trusted_blob(root, collected.trusted_revision, rel, max_bytes=remaining)
         assert blob is not None
+        remaining -= len(blob.content)
         _write_confined(trusted_root, blob.rel_path, blob.content)
         context_files.append(blob.rel_path)
         trusted_hashes[blob.rel_path] = blob.sha256

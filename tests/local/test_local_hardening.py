@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from loopkeeper.cli import main
-from loopkeeper.errors import ConfigError
+from loopkeeper.errors import ConfigError, TrustError
 from loopkeeper.local import workspace as workspace_mod
 from loopkeeper.local.credentials import resolve_local_settings
 from loopkeeper.local.paths import ensure_private_dir
@@ -427,3 +427,66 @@ def test_snapshot_sees_changes_past_any_cap(repo):
     assert workspace_mod.worktree_snapshot(repo) != before
     (repo / "new untracked.txt").write_text("x\n", encoding="utf-8")
     assert workspace_mod.worktree_snapshot(repo) != before
+
+
+# --- 15. evidence failures, context expansion and key reads are bounded ----
+
+
+def test_failed_file_listing_is_an_error_not_empty(repo, monkeypatch):
+    real = workspace_mod.run_git_capped
+
+    def failing_ls_files(root, args, max_bytes, *, allow_failure=False):
+        if "ls-files" in args:
+            if allow_failure:
+                return None, False
+            raise ConfigError("git ls-files failed: simulated")
+        return real(root, args, max_bytes, allow_failure=allow_failure)
+
+    monkeypatch.setattr(workspace_mod, "run_git_capped", failing_ls_files)
+    with pytest.raises(ConfigError, match="ls-files failed"):
+        workspace_mod.collect_diff(repo, resolve_base(repo, None), "HEAD", "branch", 80_000)
+
+
+def test_too_many_context_entries_are_refused(repo, model_env, capsys):
+    names = "".join(f"docs/f{i}.md\n" for i in range(workspace_mod.MAX_CONTEXT_FILES + 1))
+    _commit_on_main(repo, ".github/codex/context-files.txt", names.encode())
+    assert main(["local-review", "--repo", str(repo), "--committed", "--dry-run"]) == 2
+    assert f"more than {workspace_mod.MAX_CONTEXT_FILES} context files" in capsys.readouterr().err
+
+
+def test_context_files_share_one_total_budget(repo, model_env, capsys):
+    _commit_on_main(repo, "docs/a.md", b"a" * 70_000)
+    _commit_on_main(repo, "docs/b.md", b"b" * 70_000)
+    _commit_on_main(repo, ".github/codex/context-files.txt", b"docs/a.md\ndocs/b.md\n")
+    assert main(["local-review", "--repo", str(repo), "--committed", "--dry-run"]) == 2
+    err = capsys.readouterr().err
+    assert "docs/b.md is larger than" in err and "bytes left" in err
+
+
+def _write_key(path: Path, mode: int = 0o600, padding: int = 0) -> None:
+    payload = {"schema": 1, "keys": {"k": base64.b64encode(b"k" * 32).decode()}, "pad": "x" * padding}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    path.chmod(mode)
+
+
+def test_trust_key_fifo_is_refused_without_blocking(tmp_path):
+    fifo = tmp_path / "key-fifo"
+    os.mkfifo(fifo)
+    with pytest.raises(TrustError, match="regular file"):
+        load_trust_key(fifo, create=False, repair_mode=False)
+
+
+def test_oversized_trust_key_is_refused(tmp_path):
+    path = tmp_path / "keys.json"
+    _write_key(path, padding=workspace_mod.MAX_TRUST_KEY_BYTES)
+    with pytest.raises(TrustError, match="larger than"):
+        load_trust_key(path, create=False, repair_mode=False)
+
+
+def test_loose_trust_key_needs_repair_mode(tmp_path):
+    path = tmp_path / "keys.json"
+    _write_key(path, mode=0o644)
+    with pytest.raises(TrustError, match="chmod 600"):
+        load_trust_key(path, create=False, repair_mode=False)
+    assert load_trust_key(path, create=False, repair_mode=True) is not None
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
