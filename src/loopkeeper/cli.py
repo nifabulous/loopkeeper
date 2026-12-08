@@ -365,6 +365,12 @@ def _cmd_review(args: argparse.Namespace) -> int:
     )
 
 
+def _cmd_local_review(args: argparse.Namespace) -> int:
+    from .local.review import cmd_local_review
+
+    return cmd_local_review(args)
+
+
 def _cmd_repos(args: argparse.Namespace) -> int:
     from .local.registry import cmd_repos
 
@@ -698,9 +704,12 @@ def build_parser() -> argparse.ArgumentParser:
     arbitrate_p.add_argument("--history", required=False, type=str, default=None, help="path to history JSON (Schema 1)")
     # To make at least one of them required, we will validate in handler; argparse can't easily enforce OR.
 
-    # Repositories known to local review
+    # Local review without CI, and the repositories it knows about
     from .local.registry import add_repos_arguments
+    from .local.review import add_local_review_arguments
 
+    local_review_p = subparsers.add_parser("local-review", help="review local changes without CI and record the run")
+    add_local_review_arguments(local_review_p)
     repos_p = subparsers.add_parser("repos", help="list, add or remove repositories known to local review")
     add_repos_arguments(repos_p)
 
@@ -712,6 +721,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "triage": _cmd_triage,
     "agent": _cmd_agent,
     "arbitrate": _cmd_arbitrate,
+    "local-review": _cmd_local_review,
     "repos": _cmd_repos,
 }
 
