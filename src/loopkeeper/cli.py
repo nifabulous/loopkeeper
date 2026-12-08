@@ -377,6 +377,12 @@ def _cmd_repos(args: argparse.Namespace) -> int:
     return cmd_repos(args)
 
 
+def _cmd_hooks(args: argparse.Namespace) -> int:
+    from .local.hooks import cmd_hooks
+
+    return cmd_hooks(args)
+
+
 def _cmd_triage(args: argparse.Namespace) -> int:
     from .artifacts import Provenance, render_artifact, write_artifacts
     from .manifest import load_manifest
@@ -704,7 +710,8 @@ def build_parser() -> argparse.ArgumentParser:
     arbitrate_p.add_argument("--history", required=False, type=str, default=None, help="path to history JSON (Schema 1)")
     # To make at least one of them required, we will validate in handler; argparse can't easily enforce OR.
 
-    # Local review without CI, and the repositories it knows about
+    # Local review without CI, the repositories it knows about, and the pre-push hook
+    from .local.hooks import add_hooks_arguments
     from .local.registry import add_repos_arguments
     from .local.review import add_local_review_arguments
 
@@ -712,6 +719,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_local_review_arguments(local_review_p)
     repos_p = subparsers.add_parser("repos", help="list, add or remove repositories known to local review")
     add_repos_arguments(repos_p)
+    hooks_p = subparsers.add_parser("hooks", help="install the pre-push hook, or run its gate")
+    add_hooks_arguments(hooks_p)
 
     return parser
 
@@ -723,6 +732,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "arbitrate": _cmd_arbitrate,
     "local-review": _cmd_local_review,
     "repos": _cmd_repos,
+    "hooks": _cmd_hooks,
 }
 
 
