@@ -116,30 +116,35 @@ def test_oversized_push_input_blocks_through_the_cli(repo, monkeypatch, capsys):
     deletions = f"(delete) {ZERO} refs/heads/x {'a' * 40}\n" * (MAX_PUSH_INPUT_BYTES // 100)
     monkeypatch.chdir(repo)
     monkeypatch.setattr(sys, "stdin", _stdin(deletions + _line("refs/heads/main", _sha(repo, "main"))))
-    assert main(["hooks", "pre-push", "origin", "url"]) == 1
+    assert main(["hooks", "pre-push"]) == 1
     assert "larger than" in capsys.readouterr().err
 
 
 # --- base selection (7.6) -----------------------------------------------------
 
 
-def test_base_candidates_cover_pushed_origin_and_upstream(repo, tmp_path):
+def test_base_candidates_never_borrow_another_remotes_state(repo, tmp_path):
     assert base_candidates(repo, None) == ("refs/heads/main", "refs/heads/master")
     _add_origin(repo, tmp_path, push_main=False)
     git(repo, "remote", "add", "upstream", str(tmp_path / "remote.git"))
     git(repo, "remote", "add", "team/up", str(tmp_path / "remote.git"))
+    local = ("refs/heads/main", "refs/heads/master")
     assert base_candidates(repo, "team/up") == (
         "refs/remotes/team/up/main",
         "refs/remotes/team/up/master",
+        "refs/remotes/upstream/main",
+        "refs/remotes/upstream/master",
+        *local,
+    )
+    assert base_candidates(repo, "upstream") == ("refs/remotes/upstream/main", "refs/remotes/upstream/master", *local)
+    assert base_candidates(repo, None)[:4] == (
         "refs/remotes/origin/main",
         "refs/remotes/origin/master",
         "refs/remotes/upstream/main",
         "refs/remotes/upstream/master",
-        "refs/heads/main",
-        "refs/heads/master",
     )
-    assert base_candidates(repo, "https://example.invalid/x.git")[0] == "refs/remotes/origin/main"
-    assert base_candidates(repo, "-bad")[0] == "refs/remotes/origin/main"
+    assert base_candidates(repo, "https://example.invalid/x.git") == ()
+    assert base_candidates(repo, "-bad") == ()
 
 
 def test_only_a_configured_pushed_remote_can_exempt(repo, tmp_path):
@@ -389,7 +394,7 @@ def test_unexpected_errors_still_block_with_a_message(repo, monkeypatch, capsys)
     monkeypatch.setattr("loopkeeper.local.hooks.run_pre_push", explode)
     monkeypatch.chdir(repo)
     monkeypatch.setattr(sys, "stdin", _stdin(""))
-    assert main(["hooks", "pre-push", "origin", "url"]) == 1
+    assert main(["hooks", "pre-push"]) == 1
     assert "unexpected RuntimeError: boom" in capsys.readouterr().err
 
 
@@ -477,12 +482,43 @@ def test_unrelated_history_is_not_exempt(repo, tmp_path, model_env, fake_model, 
     assert fake_model.calls == []
 
 
-def test_url_push_gets_no_exemption(repo, tmp_path, model_env, fake_model, capsys):
+@pytest.mark.parametrize("commit_kind", ["based-on-origin-main", "no-net-change", "already-on-origin"])
+def test_url_push_is_blocked_whatever_origin_holds(repo, tmp_path, model_env, fake_model, capsys, commit_kind):
     _add_origin(repo, tmp_path)
-    git(repo, "checkout", "-qb", "at-main", "main")
-    stdin = _line("refs/heads/at-main", _sha(repo))
+    if commit_kind == "already-on-origin":
+        git(repo, "checkout", "-qb", "at-main", "refs/remotes/origin/main")
+    else:
+        git(repo, "checkout", "-qb", "topic", "refs/remotes/origin/main")
+        git(repo, "commit", "-q", "--allow-empty", "-m", "empty")
+        if commit_kind == "based-on-origin-main":
+            (repo / "mine.py").write_text("print('mine')\n", encoding="utf-8")
+            git(repo, "add", "mine.py")
+            git(repo, "commit", "-qm", "mine")
+    fake_model.text = CLEAN_REVIEW
+    stdin = _line("refs/heads/x", _sha(repo))
     assert run_pre_push(repo, stdin, os.environ, remote=str(tmp_path / "other.git"), review=main) == 1
-    assert "no base to review" in capsys.readouterr().err
+    assert "not a configured remote" in capsys.readouterr().err
+    assert fake_model.calls == []
+
+
+def test_push_to_upstream_never_uses_the_forks_main_as_base(repo, tmp_path, model_env, fake_model, isolated_env):
+    _add_origin(repo, tmp_path)  # origin is the fork
+    upstream = tmp_path / "upstream.git"
+    git(tmp_path, "init", "-q", "--bare", str(upstream))
+    git(repo, "remote", "add", "upstream", str(upstream))
+    git(repo, "push", "-q", "--no-verify", "upstream", "main")
+    git(repo, "checkout", "-q", "main")
+    (repo / "fork_only.py").write_text("print('unreviewed on the fork main')\n", encoding="utf-8")
+    git(repo, "add", "fork_only.py")
+    git(repo, "commit", "-qm", "fork main commit")
+    git(repo, "push", "-q", "--no-verify", "origin", "main")
+    git(repo, "fetch", "-q", "--all")
+    git(repo, "checkout", "-qb", "topic", "refs/remotes/origin/main")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "topic")
+    fake_model.text = CLEAN_REVIEW
+    assert run_pre_push(repo, _line("refs/heads/topic", _sha(repo)), os.environ, remote="upstream", review=main) == 0
+    assert "unreviewed on the fork main" in _sent_to_model(fake_model)
+    assert _runs(repo, isolated_env)[0]["base_ref"] == "refs/remotes/upstream/main"
 
 
 def test_fork_branch_is_reviewed_against_the_closest_base(repo, tmp_path, model_env, fake_model, isolated_env):
@@ -683,6 +719,6 @@ def test_corrupt_run_record_blocks_with_its_path(repo, model_env, fake_model, is
     run_json.write_text("{broken", encoding="utf-8")
     monkeypatch.chdir(repo)
     monkeypatch.setattr(sys, "stdin", _stdin(line))
-    assert main(["hooks", "pre-push", "origin", "url"]) == 1
+    assert main(["hooks", "pre-push"]) == 1
     err = capsys.readouterr().err
     assert "run record is corrupt" in err and str(run_json) in err

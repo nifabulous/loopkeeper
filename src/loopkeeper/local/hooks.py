@@ -253,15 +253,22 @@ def exempt_remote(root: Path, remote: str | None, env: Mapping[str, str] | None 
 def base_candidates(root: Path, remote: str | None, env: Mapping[str, str] | None = None) -> tuple[str, ...]:
     """Full ref names that may serve as the base (spec 7.6).
 
-    Remote-tracking ``main`` and ``master`` of the pushed remote, ``origin`` and
-    ``upstream``, then local ``refs/heads/main`` and ``refs/heads/master``. Full
-    names cannot be shadowed by a local branch or tag called ``origin/main``.
+    Remote-tracking ``main`` and ``master`` of the remote being pushed to, plus
+    ``upstream`` (the canonical project) when pushing elsewhere, then local
+    ``refs/heads/main`` and ``refs/heads/master``. Another remote's state is never
+    borrowed: a fork's ``origin/main`` must not count as base for a push to
+    ``upstream``. A push to a URL or an unconfigured name has no candidates at
+    all, since nothing tells the gate what that target holds. With no remote named
+    (the gate run directly), ``origin`` stands in for it. Full names cannot be
+    shadowed by a local branch or tag called ``origin/main``.
     """
-    remotes: list[str] = []
-    for name in (remote, "origin", "upstream"):
-        configured = _configured_remote(root, name, env)
-        if configured and configured not in remotes:
-            remotes.append(configured)
+    pushed = _configured_remote(root, "origin" if remote is None else remote, env)
+    if remote is not None and pushed is None:
+        return ()
+    remotes = [pushed] if pushed else []
+    upstream = _configured_remote(root, "upstream", env)
+    if upstream and upstream not in remotes:
+        remotes.append(upstream)
     names = [f"refs/remotes/{name}/{branch}" for name in remotes for branch in BASE_BRANCHES]
     names += [f"refs/heads/{branch}" for branch in BASE_BRANCHES]
     return tuple(names)
@@ -519,6 +526,13 @@ def run_pre_push(
     for push, commit in commits:
         if push.is_deletion:
             continue
+        if remote is not None and exempt is None:
+            _say(
+                f"{remote} is not a configured remote, so Loopkeeper cannot tell what it already holds; "
+                "add it with `git remote add` and push by name",
+                error=True,
+            )
+            return 1
         if commit is None:
             _say(f"{push.local_ref} ({push.local_sha[:7]}) does not point to a commit", error=True)
             return 1
