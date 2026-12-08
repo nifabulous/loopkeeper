@@ -20,10 +20,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `loopkeeper hooks pre-push`, run by that shim, blocks direct pushes to
   `main` (unless `ALLOW_MAIN_PUSH=1`), and blocks every pushed ref without a
   passing, untruncated committed review of that exact commit: any P1, and any
-  P2 unless `ALLOW_P2_PUSH=1`. Bases are full remote-tracking ref names first,
-  so a local `main` or a ref named `origin/main` cannot stand in for the
-  remote. It reuses a matching run, reviews otherwise, and fails closed when
-  `loopkeeper` is missing, no base branch exists, or its input is oversized.
+  P2 unless `ALLOW_P2_PUSH=1`. The base is the closest remote-tracking
+  `main` or `master` of the pushed remote, `origin` or `upstream`, by full
+  ref name, so a stale local `main` or a ref named `origin/main` cannot stand
+  in for the remote. It reuses a matching run, reviews otherwise, and fails
+  closed when `loopkeeper` is missing, no base branch exists, its input is
+  oversized, or anything else goes wrong. Pushes allowed without a review:
+  commits the pushed remote already has, commits with no net change,
+  deletions, and repositories with no review policy (not set up for
+  Loopkeeper).
 - Local review git calls ignore `git replace` objects and grafts, so a review
   always sees the commits that are pushed.
 - `attestation.sign_caller_attestation`, `review_output.summarize_trailer`, and

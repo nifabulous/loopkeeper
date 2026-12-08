@@ -16,6 +16,7 @@ from loopkeeper.local.hooks import (
     MAX_PUSH_INPUT_BYTES,
     ExpectedBase,
     base_candidates,
+    exempt_remote,
     parse_push_lines,
     passing_record,
     read_push_input,
@@ -67,6 +68,11 @@ def _sent_to_model(fake_model) -> str:
     return "\n".join(call.request.input_text for call in fake_model.calls)
 
 
+def _stdin(text: str | bytes) -> io.TextIOWrapper:
+    data = text.encode("utf-8") if isinstance(text, str) else text
+    return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8")
+
+
 # --- parsing ------------------------------------------------------------------
 
 
@@ -84,16 +90,32 @@ def test_parse_push_lines_rejects_malformed_input(line):
 
 
 def test_push_input_at_the_cap_is_read_and_over_it_is_refused():
-    exact = "x" * MAX_PUSH_INPUT_BYTES
-    assert read_push_input(io.StringIO(exact)) == exact
+    exact = b"x" * MAX_PUSH_INPUT_BYTES
+    assert read_push_input(io.BytesIO(exact)) == exact.decode()
     with pytest.raises(ConfigError, match="larger than"):
-        read_push_input(io.StringIO(exact + "\n"))
+        read_push_input(io.BytesIO(exact + b"\n"))
+
+
+def test_push_input_cap_counts_bytes_not_characters():
+    with pytest.raises(ConfigError, match="larger than"):
+        read_push_input(io.BytesIO("é".encode() * (MAX_PUSH_INPUT_BYTES // 2 + 1)))
+
+
+def test_non_utf8_ref_names_are_read_not_crashed_on():
+    line = f"refs/heads/caf\xe9 {'a' * 40} refs/heads/caf\xe9 {ZERO}\n".encode("latin-1")
+    [push] = parse_push_lines(read_push_input(io.BytesIO(line)))
+    assert push.local_sha == "a" * 40
+
+
+def test_source_expression_with_spaces_is_parsed():
+    [push] = parse_push_lines(f"HEAD^{{/fix bug}} {'a' * 40} refs/heads/x {ZERO}\n")
+    assert (push.local_ref, push.remote_ref) == ("HEAD^{/fix bug}", "refs/heads/x")
 
 
 def test_oversized_push_input_blocks_through_the_cli(repo, monkeypatch, capsys):
     deletions = f"(delete) {ZERO} refs/heads/x {'a' * 40}\n" * (MAX_PUSH_INPUT_BYTES // 100)
     monkeypatch.chdir(repo)
-    monkeypatch.setattr(sys, "stdin", io.StringIO(deletions + _line("refs/heads/main", _sha(repo, "main"))))
+    monkeypatch.setattr(sys, "stdin", _stdin(deletions + _line("refs/heads/main", _sha(repo, "main"))))
     assert main(["hooks", "pre-push", "origin", "url"]) == 1
     assert "larger than" in capsys.readouterr().err
 
@@ -101,15 +123,18 @@ def test_oversized_push_input_blocks_through_the_cli(repo, monkeypatch, capsys):
 # --- base selection (7.6) -----------------------------------------------------
 
 
-def test_base_candidates_put_the_pushed_remote_first(repo, tmp_path):
+def test_base_candidates_cover_pushed_origin_and_upstream(repo, tmp_path):
     assert base_candidates(repo, None) == ("refs/heads/main", "refs/heads/master")
     _add_origin(repo, tmp_path, push_main=False)
     git(repo, "remote", "add", "upstream", str(tmp_path / "remote.git"))
-    assert base_candidates(repo, "upstream") == (
-        "refs/remotes/upstream/main",
-        "refs/remotes/upstream/master",
+    git(repo, "remote", "add", "team/up", str(tmp_path / "remote.git"))
+    assert base_candidates(repo, "team/up") == (
+        "refs/remotes/team/up/main",
+        "refs/remotes/team/up/master",
         "refs/remotes/origin/main",
         "refs/remotes/origin/master",
+        "refs/remotes/upstream/main",
+        "refs/remotes/upstream/master",
         "refs/heads/main",
         "refs/heads/master",
     )
@@ -117,10 +142,27 @@ def test_base_candidates_put_the_pushed_remote_first(repo, tmp_path):
     assert base_candidates(repo, "-bad")[0] == "refs/remotes/origin/main"
 
 
+def test_only_a_configured_pushed_remote_can_exempt(repo, tmp_path):
+    _add_origin(repo, tmp_path, push_main=False)
+    git(repo, "remote", "add", "team/up", str(tmp_path / "remote.git"))
+    assert exempt_remote(repo, "team/up") == "team/up"
+    assert exempt_remote(repo, None) == "origin"
+    assert exempt_remote(repo, "../elsewhere.git") is None
+    assert exempt_remote(repo, "https://example.invalid/x.git") is None
+
+
 def test_git_never_reads_replace_objects_or_grafts():
     env = git_mod._git_env()
-    assert env["GIT_NO_REPLACE_OBJECTS"] == "1" and env["GIT_GRAFT_FILE"] == os.devnull
+    assert env["GIT_NO_REPLACE_OBJECTS"] == "1" and env["GIT_GRAFT_FILE"] == os.path.join(os.devnull, "none")
     assert "GIT_REPLACE_REF_BASE" not in env
+
+
+def test_grafts_are_ignored_and_git_errors_stay_readable(repo):
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "grafts").write_text(_sha(repo) + "\n", encoding="utf-8")
+    assert git_mod.run_git(repo, ["rev-list", "--count", "HEAD"]).strip() == "2"
+    with pytest.raises(ConfigError, match="fatal: Not a valid object name"):
+        git_mod.run_git(repo, ["merge-base", "main", "no-such-ref"])
 
 
 # --- the cache check (7.7) ----------------------------------------------------
@@ -329,6 +371,28 @@ def test_missing_credentials_block(repo, fake_model, monkeypatch):
     assert fake_model.calls == []
 
 
+def test_failure_reason_never_blames_an_older_run(repo, model_env, fake_model, monkeypatch, capsys):
+    fake_model.text = CLEAN_REVIEW
+    argv = ["local-review", "--repo", str(repo), "--committed", "--base", "refs/heads/main", "--max-diff-bytes", "1"]
+    assert main(argv) == 0  # an old truncated run for the same target
+    monkeypatch.delenv("LOOPKEEPER_API_KEY", raising=False)
+    capsys.readouterr()
+    assert _push(repo, _line("refs/heads/feature", _sha(repo))) == 1
+    err = capsys.readouterr().err
+    assert "split the change" not in err and "recorded no run" in err
+
+
+def test_unexpected_errors_still_block_with_a_message(repo, monkeypatch, capsys):
+    def explode(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("loopkeeper.local.hooks.run_pre_push", explode)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(sys, "stdin", _stdin(""))
+    assert main(["hooks", "pre-push", "origin", "url"]) == 1
+    assert "unexpected RuntimeError: boom" in capsys.readouterr().err
+
+
 def test_every_ref_is_checked(repo, model_env, fake_model):
     fake_model.text = CLEAN_REVIEW
     first = _sha(repo)
@@ -377,6 +441,102 @@ def test_commit_already_on_remote_base_passes(repo, tmp_path, model_env, fake_mo
     git(repo, "checkout", "-qb", "at-main", "main")
     assert _push(repo, _line("refs/heads/at-main", _sha(repo))) == 0
     assert "already on refs/remotes/origin/main" in capsys.readouterr().out
+    assert fake_model.calls == []
+
+
+def test_commit_on_origin_main_is_exempt_even_when_local_main_is_stale(repo, tmp_path, model_env, fake_model, capsys):
+    _add_origin(repo, tmp_path)
+    git(repo, "checkout", "-q", "main")
+    (repo / "docs" / "arch.md").write_text("merged by someone else\n", encoding="utf-8")
+    git(repo, "commit", "-qam", "upstream work")
+    git(repo, "push", "-q", "--no-verify", "origin", "main")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "reset", "-q", "--hard", "HEAD~1")  # local main is now behind origin/main
+    git(repo, "checkout", "-qb", "fresh", "refs/remotes/origin/main")
+    assert _push(repo, _line("refs/heads/fresh", _sha(repo))) == 0
+    assert "already on refs/remotes/origin/main" in capsys.readouterr().out
+    assert fake_model.calls == []
+
+
+def test_commit_on_any_branch_of_the_pushed_remote_is_exempt(repo, tmp_path, model_env, fake_model, capsys):
+    _add_origin(repo, tmp_path)
+    git(repo, "push", "-q", "--no-verify", "origin", "feature:release-1")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "tag", "-a", "v1.0", "-m", "release", "refs/remotes/origin/release-1")
+    assert _push(repo, _line("refs/tags/v1.0", _sha(repo, "v1.0"))) == 0
+    assert "already on refs/remotes/origin/release-1" in capsys.readouterr().out
+    assert fake_model.calls == []
+
+
+def test_unrelated_history_is_not_exempt(repo, tmp_path, model_env, fake_model, capsys):
+    _add_origin(repo, tmp_path)
+    git(repo, "checkout", "-q", "--orphan", "orphan")
+    git(repo, "commit", "-qm", "unrelated root")
+    assert _push(repo, _line("refs/heads/orphan", _sha(repo))) == 1
+    assert "no base to review" in capsys.readouterr().err
+    assert fake_model.calls == []
+
+
+def test_url_push_gets_no_exemption(repo, tmp_path, model_env, fake_model, capsys):
+    _add_origin(repo, tmp_path)
+    git(repo, "checkout", "-qb", "at-main", "main")
+    stdin = _line("refs/heads/at-main", _sha(repo))
+    assert run_pre_push(repo, stdin, os.environ, remote=str(tmp_path / "other.git"), review=main) == 1
+    assert "no base to review" in capsys.readouterr().err
+
+
+def test_fork_branch_is_reviewed_against_the_closest_base(repo, tmp_path, model_env, fake_model, isolated_env):
+    _add_origin(repo, tmp_path)  # origin is the fork; its main stays behind
+    upstream = tmp_path / "upstream.git"
+    git(tmp_path, "init", "-q", "--bare", str(upstream))
+    git(repo, "remote", "add", "upstream", str(upstream))
+    git(repo, "checkout", "-q", "main")
+    (repo / "upstream_only.py").write_text("print('already merged upstream')\n", encoding="utf-8")
+    git(repo, "add", "upstream_only.py")
+    git(repo, "commit", "-qm", "upstream work")
+    git(repo, "push", "-q", "--no-verify", "upstream", "main")
+    git(repo, "fetch", "-q", "upstream")
+    git(repo, "reset", "-q", "--hard", "HEAD~1")
+    git(repo, "checkout", "-qb", "topic", "refs/remotes/upstream/main")
+    (repo / "mine.py").write_text("print('my change')\n", encoding="utf-8")
+    git(repo, "add", "mine.py")
+    git(repo, "commit", "-qm", "mine")
+    fake_model.text = CLEAN_REVIEW
+    assert run_pre_push(repo, _line("refs/heads/topic", _sha(repo)), os.environ, remote="origin", review=main) == 0
+    sent = _sent_to_model(fake_model)
+    assert "my change" in sent and "already merged upstream" not in sent
+    assert _runs(repo, isolated_env)[0]["base_ref"] == "refs/remotes/upstream/main"
+
+
+def test_stale_origin_master_loses_to_current_origin_main(repo, tmp_path, model_env, fake_model, isolated_env):
+    remote = _add_origin(repo, tmp_path)
+    git(repo, "push", "-q", "--no-verify", "origin", "main~0:refs/heads/master")
+    git(repo, "checkout", "-q", "main")
+    (repo / "docs" / "arch.md").write_text("newer main\n", encoding="utf-8")
+    git(repo, "commit", "-qam", "newer main")
+    git(repo, "push", "-q", "--no-verify", "origin", "main")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "checkout", "-qb", "topic")
+    (repo / "mine.py").write_text("print('mine')\n", encoding="utf-8")
+    git(repo, "add", "mine.py")
+    git(repo, "commit", "-qm", "mine")
+    fake_model.text = CLEAN_REVIEW
+    assert _push(repo, _line("refs/heads/topic", _sha(repo))) == 0
+    assert _runs(repo, isolated_env)[0]["base_ref"] == "refs/remotes/origin/main"
+    assert remote.exists()
+
+
+@pytest.mark.parametrize("make_change", ["empty", "revert"])
+def test_commit_with_no_net_change_passes_without_review(repo, model_env, fake_model, capsys, make_change):
+    git(repo, "checkout", "-qb", "noop", "main")
+    if make_change == "empty":
+        git(repo, "commit", "-q", "--allow-empty", "-m", "trigger CI")
+    else:
+        (repo / "app.py").write_text("print('temporary')\n", encoding="utf-8")
+        git(repo, "commit", "-qam", "temporary")
+        git(repo, "revert", "--no-edit", "HEAD")
+    assert _push(repo, _line("refs/heads/noop", _sha(repo))) == 0
+    assert "no changes against refs/heads/main" in capsys.readouterr().out
     assert fake_model.calls == []
 
 
@@ -472,8 +632,47 @@ def test_separate_git_dir_is_found_from_its_work_tree_and_refused_elsewhere(repo
     env = {**os.environ, "GIT_DIR": str(detached)}
     deletion = f"(delete) {ZERO} refs/heads/old {'a' * 40}\n"
     assert run_pre_push(work_tree, deletion, env, review=main) == 0
-    with pytest.raises(ConfigError, match="cannot tell which work tree"):
+    with pytest.raises(ConfigError, match="cannot find a work tree"):
         run_pre_push(tmp_path, deletion, env, review=main)
+
+
+def _dotfiles_repo(tmp_path: Path, *, with_policy: bool) -> tuple[Path, Path, str]:
+    git_dir = tmp_path / "cfg.git"
+    home = tmp_path / "home-like"
+    home.mkdir()
+    git(tmp_path, "init", "-q", "--bare", str(git_dir))
+    env_args = ("--git-dir", str(git_dir), "--work-tree", str(home))
+    (home / ".bashrc").write_text("alias ll='ls -l'\n", encoding="utf-8")
+    if with_policy:
+        (home / ".github" / "codex").mkdir(parents=True)
+        (home / ".github" / "codex" / "review-policy.md").write_text("policy\n", encoding="utf-8")
+    git(home, *env_args, "add", "-A")
+    git(home, *env_args, "commit", "-qm", "dotfiles")
+    return git_dir, home, git(home, *env_args, "rev-parse", "HEAD").strip()
+
+
+def test_dotfiles_repo_without_policy_is_not_blocked(tmp_path, fake_model, capsys):
+    git_dir, home, sha = _dotfiles_repo(tmp_path, with_policy=False)
+    env = {**os.environ, "GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(home)}
+    assert run_pre_push(home, _line("refs/heads/main", sha), env, review=main) == 0
+    assert "not set up for Loopkeeper" in capsys.readouterr().out
+
+
+def test_dotfiles_repo_with_policy_is_blocked_with_a_reason(tmp_path, fake_model):
+    git_dir, home, sha = _dotfiles_repo(tmp_path, with_policy=True)
+    env = {**os.environ, "GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(home)}
+    with pytest.raises(ConfigError, match="dotfiles setup, cannot be gated"):
+        run_pre_push(home, _line("refs/heads/topic", sha), env, review=main)
+
+
+def test_relative_worktree_gitdir_is_resolved_from_the_git_directory(repo, tmp_path):
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", str(linked), "main")
+    admin = Path(git(linked, "rev-parse", "--absolute-git-dir").strip())
+    os.chmod(admin / "gitdir", 0o644)
+    (admin / "gitdir").write_text(os.path.relpath(linked / ".git", admin) + "\n", encoding="utf-8")
+    bare, root = git_mod.locate_hook_repo(tmp_path, {**os.environ, "GIT_DIR": str(admin)})
+    assert (bare, root) == (False, linked.resolve())
 
 
 def test_corrupt_run_record_blocks_with_its_path(repo, model_env, fake_model, isolated_env, capsys, monkeypatch):
@@ -483,7 +682,7 @@ def test_corrupt_run_record_blocks_with_its_path(repo, model_env, fake_model, is
     run_json = _state(isolated_env) / "repos" / resolve_repo(repo).repo_id / "runs" / _runs(repo, isolated_env)[0]["run_id"] / "run.json"
     run_json.write_text("{broken", encoding="utf-8")
     monkeypatch.chdir(repo)
-    monkeypatch.setattr(sys, "stdin", io.StringIO(line))
+    monkeypatch.setattr(sys, "stdin", _stdin(line))
     assert main(["hooks", "pre-push", "origin", "url"]) == 1
     err = capsys.readouterr().err
     assert "run record is corrupt" in err and str(run_json) in err

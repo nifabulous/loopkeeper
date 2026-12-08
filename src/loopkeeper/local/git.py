@@ -37,8 +37,11 @@ _LOCATION_ENV = (
     "GIT_REPLACE_REF_BASE",
 )
 # Replacement objects (`git replace`) and grafts would make git show different
-# content from the commits actually pushed, so every call disables both.
-_CONTENT_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}
+# content from the commits actually pushed, so every call disables both. The graft
+# file points below /dev/null: git skips a path it cannot open without a word,
+# whereas an openable empty file makes it print a deprecation hint on every call,
+# which would crowd the real error out of the bounded stderr detail.
+_CONTENT_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.path.join(os.devnull, "none")}
 
 
 def _git_env() -> dict[str, str]:
@@ -86,8 +89,18 @@ def _stream(
     return returncode, stopped, detail
 
 
+def hook_git_env(env: Mapping[str, str]) -> dict[str, str]:
+    """*env* with git's location variables kept (a hook's ``GIT_DIR``) and content overrides applied."""
+    return {**env, **_CONTENT_ENV}
+
+
 def run_git_capped(
-    root: Path, args: list[str], max_bytes: int, *, allow_failure: bool = False
+    root: Path,
+    args: list[str],
+    max_bytes: int,
+    *,
+    allow_failure: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[bytes | None, bool]:
     """Read at most *max_bytes* of stdout. Returns ``(data, truncated)``.
 
@@ -101,7 +114,7 @@ def run_git_capped(
         buffer.extend(chunk)
         return len(buffer) <= max_bytes
 
-    returncode, truncated, detail = _stream(root, args, consume)
+    returncode, truncated, detail = _stream(root, args, consume, env)
     if truncated:
         return bytes(buffer[:max_bytes]), True
     if returncode != 0:
@@ -132,10 +145,19 @@ def run_git_bytes(root: Path, args: list[str], *, max_bytes: int = DEFAULT_MAX_O
 
 
 def run_git(
-    root: Path, args: list[str], *, allow_failure: bool = False, max_bytes: int = DEFAULT_MAX_OUTPUT_BYTES
+    root: Path,
+    args: list[str],
+    *,
+    allow_failure: bool = False,
+    max_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
+    env: Mapping[str, str] | None = None,
 ) -> str | None:
-    """Run git and return stdout as text; on failure raise, or return None if allowed."""
-    data, truncated = run_git_capped(root, args, max_bytes, allow_failure=allow_failure)
+    """Run git and return stdout as text; on failure raise, or return None if allowed.
+
+    *env* replaces the default environment (``_git_env()``); only the pre-push
+    hook passes one, from ``hook_git_env``, to address the repository git named.
+    """
+    data, truncated = run_git_capped(root, args, max_bytes, allow_failure=allow_failure, env=env)
     if truncated:
         raise ConfigError(f"git {' '.join(args)} printed more than {max_bytes} bytes")
     if data is None:
@@ -173,7 +195,7 @@ def locate_hook_repo(cwd: Path, env: Mapping[str, str]) -> tuple[bool, Path | No
     directory's own layout points to, that maps back to that git directory.
     Anything else refuses the push.
     """
-    hook_env = {**env, **_CONTENT_ENV}
+    hook_env = hook_git_env(env)
     if _git_text(cwd, ["rev-parse", "--is-bare-repository"], hook_env) == "true":
         return True, None
     git_dir_text = _git_text(cwd, ["rev-parse", "--absolute-git-dir"], hook_env)
@@ -188,10 +210,15 @@ def locate_hook_repo(cwd: Path, env: Mapping[str, str]) -> tuple[bool, Path | No
         if toplevel:
             candidates.append(Path(toplevel).resolve())
         if (git_dir / "commondir").is_file() and (git_dir / "gitdir").is_file():
-            candidates.append(Path((git_dir / "gitdir").read_text(encoding="utf-8").strip()).resolve().parent)
+            # git 2.48+ may record a relative path (--relative-paths), relative to this directory.
+            dot_git = Path((git_dir / "gitdir").read_text(encoding="utf-8").strip())
+            candidates.append((git_dir / dot_git).resolve().parent)
         elif git_dir.name == ".git":
             candidates.append(git_dir.parent)
     for root in candidates:
         if _maps_to(root, git_dir):
             return False, root
-    raise ConfigError(f"cannot tell which work tree belongs to {git_dir}; push from inside that work tree")
+    raise ConfigError(
+        f"cannot find a work tree for {git_dir} whose .git points back to it; Loopkeeper reviews need one "
+        "(a repository whose work tree has no .git, such as a dotfiles setup, cannot be gated)"
+    )

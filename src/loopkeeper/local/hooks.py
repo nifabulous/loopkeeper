@@ -18,11 +18,11 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import BinaryIO
 
 from ..artifacts import read_resource_text
 from ..errors import ConfigError, TrustError
-from .git import locate_hook_repo, run_git
+from .git import hook_git_env, locate_hook_repo, run_git
 from .paths import reject_inside_work_tree, state_dir
 from .registry import resolve_repo
 from .runs import list_runs
@@ -37,7 +37,6 @@ MAX_PUSH_INPUT_BYTES = 1_000_000
 
 _OBJECT_ID_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _ZERO_ID_RE = re.compile(r"^0+$")
-_REMOTE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
 ReviewRunner = Callable[[Sequence[str]], int]
 
@@ -63,29 +62,30 @@ def _is_disabled_sentinel(value: str) -> bool:
     return text == "/dev/null" or text.upper() == "NUL"
 
 
-def _hooks_path_config(root: Path, scope: Sequence[str]) -> str:
-    value = run_git(root, ["config", *scope, "--get", "core.hooksPath"], allow_failure=True)
-    return (value or "").strip()
+# Scopes that belong to this repository. ``worktree`` is ``git config --worktree``;
+# a file pulled in with ``include.path`` from the repository config reports ``local``.
+_LOCAL_SCOPES = ("local", "worktree", "command")
 
 
 def resolve_hooks_dir(root: Path, *, allow_global: bool) -> tuple[Path | None, str | None]:
     """The directory git runs hooks from, or ``(None, reason)`` when installing there is refused.
 
-    A local ``core.hooksPath`` wins; one set only globally or system-wide is used
-    only with *allow_global*. ``/dev/null`` and ``NUL`` mean hooks are disabled.
+    ``core.hooksPath`` set for this repository is used; one set only globally or
+    system-wide is used only with *allow_global*. ``/dev/null`` and ``NUL`` mean
+    hooks are disabled.
     """
-    local = _hooks_path_config(root, ["--local"])
-    effective = _hooks_path_config(root, [])
-    if effective and _is_disabled_sentinel(effective):
-        return None, f"git hooks are disabled (core.hooksPath={effective})"
-    if effective and not local and not allow_global:
-        return None, (
-            "core.hooksPath is set globally or system-wide; not installing there "
-            "(pass --allow-global-hooks to opt in)"
-        )
-    configured = local or effective
-    if configured:
-        expanded = _hooks_path_config(root, ["--local", "--path"] if local else ["--path"]) or configured
+    scoped = run_git(root, ["config", "--show-scope", "--get", "core.hooksPath"], allow_failure=True)
+    if scoped and scoped.strip():
+        scope, _, configured = scoped.rstrip("\n").partition("\t")
+        if _is_disabled_sentinel(configured):
+            return None, f"git hooks are disabled (core.hooksPath={configured.strip()})"
+        if scope not in _LOCAL_SCOPES and not allow_global:
+            return None, (
+                f"core.hooksPath is set in {scope} git config, not for this repository; not installing there "
+                "(pass --allow-global-hooks to opt in)"
+            )
+        expanded = (run_git(root, ["config", "--path", "--get", "core.hooksPath"], allow_failure=True) or "").strip()
+        expanded = expanded or configured.strip()
         if _is_disabled_sentinel(expanded):
             return None, f"git hooks are disabled (core.hooksPath={expanded})"
         hooks_dir = Path(expanded)
@@ -194,95 +194,138 @@ class ExpectedBase:
 
 
 def parse_push_lines(text: str) -> list[PushRef]:
-    """Parse git's pre-push stdin: one ``<local_ref> <local_sha> <remote_ref> <remote_sha>`` per line."""
+    """Parse git's pre-push stdin: one ``<local_ref> <local_sha> <remote_ref> <remote_sha>`` per line.
+
+    The line is split from the right: git passes the push source expression as
+    ``local_ref``, and that may contain spaces (``HEAD^{/fix bug}``).
+    """
     refs: list[PushRef] = []
     for line in text.splitlines():
         if not line.strip():
             continue
-        parts = line.split()
+        parts = line.rsplit(None, 3)
         if len(parts) != 4 or not all(_OBJECT_ID_RE.match(parts[i]) for i in (1, 3)):
             raise ConfigError(f"malformed pre-push input line: {line[:200]!r}")
         refs.append(PushRef(*parts))
     return refs
 
 
-def read_push_input(stream: TextIO) -> str:
-    """All of git's pre-push input, refusing more than MAX_PUSH_INPUT_BYTES.
+def read_push_input(stream: BinaryIO) -> str:
+    """All of git's pre-push input, refusing more than MAX_PUSH_INPUT_BYTES bytes.
 
     Reading less would silently drop the refs after the cut, so an oversized
-    input blocks the push instead.
+    input blocks the push instead. Bytes that are not UTF-8 (a ref name in
+    another encoding) are replaced rather than failing the decode.
     """
-    text = stream.read(MAX_PUSH_INPUT_BYTES + 1)
-    if len(text) > MAX_PUSH_INPUT_BYTES:
+    data = stream.read(MAX_PUSH_INPUT_BYTES + 1)
+    if len(data) > MAX_PUSH_INPUT_BYTES:
         raise ConfigError(f"pre-push input is larger than {MAX_PUSH_INPUT_BYTES} bytes; push fewer refs at once")
-    return text
+    return data.decode("utf-8", errors="replace")
 
 
-def _resolve_commit(root: Path, rev: str) -> str | None:
-    sha = run_git(root, ["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], allow_failure=True)
+def _resolve_commit(root: Path, rev: str, env: Mapping[str, str] | None = None) -> str | None:
+    sha = run_git(root, ["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], allow_failure=True, env=env)
     return sha.strip() if sha and sha.strip() else None
 
 
-def base_candidates(root: Path, remote: str | None) -> tuple[str, ...]:
-    """Full ref names to try as the base, remote-tracking first (spec 7.6).
+def _configured_remote(root: Path, name: str | None, env: Mapping[str, str] | None = None) -> str | None:
+    """*name* if it is a configured remote whose tracking refs have a valid name."""
+    if not name or name.startswith("-"):
+        return None
+    if not run_git(root, ["config", "--get", f"remote.{name}.url"], allow_failure=True, env=env):
+        return None
+    valid = run_git(root, ["check-ref-format", f"refs/remotes/{name}/main"], allow_failure=True, env=env)
+    return name if valid is not None else None
 
-    Full names cannot be shadowed by a local branch or tag called ``origin/main``.
-    The remote being pushed to comes first, then ``origin``; local branches come
-    last, because commits made on a local ``main`` by mistake are not reviewed yet.
+
+def exempt_remote(root: Path, remote: str | None, env: Mapping[str, str] | None = None) -> str | None:
+    """The remote whose tracking refs may exempt a commit from review (spec 7.6a).
+
+    The remote git is pushing to, when it is configured. With no remote named
+    (the gate run directly) it is ``origin``. A push to a URL has none: nothing
+    tells the gate what that URL already holds.
+    """
+    if remote is None:
+        return _configured_remote(root, "origin", env)
+    return _configured_remote(root, remote, env)
+
+
+def base_candidates(root: Path, remote: str | None, env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """Full ref names that may serve as the base (spec 7.6).
+
+    Remote-tracking ``main`` and ``master`` of the pushed remote, ``origin`` and
+    ``upstream``, then local ``refs/heads/main`` and ``refs/heads/master``. Full
+    names cannot be shadowed by a local branch or tag called ``origin/main``.
     """
     remotes: list[str] = []
-    for name in (remote, "origin"):
-        if name and _REMOTE_NAME_RE.match(name) and name not in remotes:
-            if run_git(root, ["config", "--get", f"remote.{name}.url"], allow_failure=True):
-                remotes.append(name)
+    for name in (remote, "origin", "upstream"):
+        configured = _configured_remote(root, name, env)
+        if configured and configured not in remotes:
+            remotes.append(configured)
     names = [f"refs/remotes/{name}/{branch}" for name in remotes for branch in BASE_BRANCHES]
     names += [f"refs/heads/{branch}" for branch in BASE_BRANCHES]
     return tuple(names)
 
 
 def expected_base(root: Path, sha: str, candidates: Sequence[str]) -> ExpectedBase | None:
-    """First candidate whose merge base with *sha* exists and differs from *sha*."""
-    for candidate in candidates:
+    """The base that leaves the fewest commits to review (spec 7.6).
+
+    Remote-tracking candidates are compared first, so a fork's stale ``main`` or
+    an old ``master`` loses to an up-to-date ``upstream/main``. Local branches are
+    used, in order, only when no remote-tracking candidate gives a merge base;
+    they would otherwise let commits made on a local ``main`` count as base.
+    """
+    best: tuple[int, int, ExpectedBase] | None = None
+    for index, candidate in enumerate(candidates):
+        is_local = not candidate.startswith("refs/remotes/")
+        if is_local and best is not None:
+            break
         candidate_sha = _resolve_commit(root, candidate)
         if candidate_sha is None:
             continue
         merge_base = (run_git(root, ["merge-base", candidate_sha, sha], allow_failure=True) or "").strip()
-        if merge_base and merge_base != sha:
-            return ExpectedBase(ref=candidate, merge_base=merge_base)
-    return None
-
-
-def already_on_remote_base(root: Path, sha: str, candidates: Sequence[str]) -> str | None:
-    """The pushed remote's tracking base that already contains *sha*, if any (spec 7.6a).
-
-    Only the first remote in *candidates* counts (the remote being pushed to, else
-    ``origin``): a commit on a fork's ``main`` is not already on ``upstream``.
-    """
-    remote_refs = [ref for ref in candidates if ref.startswith("refs/remotes/")]
-    if not remote_refs:
-        return None
-    prefix = "/".join(remote_refs[0].split("/")[:3]) + "/"
-    for ref in remote_refs:
-        if not ref.startswith(prefix) or _resolve_commit(root, ref) is None:
+        if not merge_base or merge_base == sha:
             continue
-        if run_git(root, ["merge-base", "--is-ancestor", sha, ref], allow_failure=True) is not None:
-            return ref
-    return None
+        if is_local:
+            return ExpectedBase(ref=candidate, merge_base=merge_base)
+        count = int((run_git(root, ["rev-list", "--count", f"{merge_base}..{sha}"]) or "0").strip() or 0)
+        if best is None or count < best[0]:
+            best = (count, index, ExpectedBase(ref=candidate, merge_base=merge_base))
+    return best[2] if best else None
 
 
-def _has_policy(root: Path, rev: str) -> bool:
-    listing = run_git(root, ["ls-tree", rev, "--", POLICY_REL], allow_failure=True)
+def already_on_remote(root: Path, sha: str, remote: str | None) -> str | None:
+    """A tracking ref of *remote* that already contains *sha*, if any (spec 7.6a).
+
+    Checked before choosing a base: a commit the remote already has adds nothing
+    unreviewed, however stale the local ``main`` is.
+    """
+    if remote is None:
+        return None
+    listing = run_git(
+        root,
+        ["for-each-ref", "--contains", sha, "--format=%(refname)", f"refs/remotes/{remote}/"],
+        allow_failure=True,
+    )
+    refs = [line for line in (listing or "").splitlines() if line and not line.endswith("/HEAD")]
+    return refs[0] if refs else None
+
+
+def _has_policy(root: Path, rev: str, env: Mapping[str, str] | None = None) -> bool:
+    listing = run_git(root, ["ls-tree", rev, "--", POLICY_REL], allow_failure=True, env=env)
     return bool(listing and listing.strip())
 
 
-def repo_opted_in(root: Path, candidates: Sequence[str], pushed_commits: Sequence[str]) -> bool:
+def repo_opted_in(
+    root: Path, candidates: Sequence[str], pushed_commits: Sequence[str], env: Mapping[str, str] | None = None
+) -> bool:
     """True when the review policy is on any base candidate or in any pushed commit (spec 7.3a).
 
     Checking the pushed commits too keeps the gate on in a clone that has no base
     branch at all, such as ``git clone --single-branch --branch feature``.
     """
-    revisions = [ref for ref in candidates if _resolve_commit(root, ref) is not None] + list(pushed_commits)
-    return any(_has_policy(root, rev) for rev in revisions)
+    revisions = [ref for ref in candidates if _resolve_commit(root, ref, env) is not None] + list(pushed_commits)
+    return any(_has_policy(root, rev, env) for rev in revisions)
 
 
 def _same_review_target(record: Mapping[str, object], head_sha: str, tree_sha: str, base: ExpectedBase) -> bool:
@@ -323,6 +366,7 @@ def passing_record(
 
 
 def _why_not_passing(records: Sequence[Mapping[str, object]], head_sha: str, tree_sha: str, base: ExpectedBase) -> str:
+    """Why the review the hook just ran did not pass. *records* are only runs created by that review."""
     for record in reversed(records):
         if _same_review_target(record, head_sha, tree_sha, base):
             if record.get("diff_truncated") is True:
@@ -332,10 +376,13 @@ def _why_not_passing(records: Sequence[Mapping[str, object]], head_sha: str, tre
                 )
             counts = record.get("counts") if isinstance(record.get("counts"), Mapping) else {}
             return (
-                f"latest run {record.get('run_id')}: status {record.get('status')}, valid {record.get('valid')}, "
+                f"run {record.get('run_id')}: status {record.get('status')}, valid {record.get('valid')}, "
                 f"P1 {counts.get('p1')}, P2 {counts.get('p2')}"
             )
-    return "no run was recorded"
+    for record in reversed(records):
+        if record.get("error"):
+            return f"run {record.get('run_id')} failed: {record.get('error')}"
+    return "the review recorded no run; see the local-review message above"
 
 
 def _default_review(argv: Sequence[str]) -> int:
@@ -345,7 +392,7 @@ def _default_review(argv: Sequence[str]) -> int:
 
 
 def _say(message: str, *, error: bool = False) -> None:
-    print(f"pre-push: {message}", file=sys.stderr if error else sys.stdout)
+    print(f"pre-push: {message}", file=sys.stderr if error else sys.stdout, flush=True)
 
 
 def _gate_ref(
@@ -354,27 +401,33 @@ def _gate_ref(
     repo_id: str,
     commit: str,
     candidates: Sequence[str],
+    exempt: str | None,
     *,
     allow_p2: bool,
     review: ReviewRunner,
 ) -> bool:
     short = commit[:7]
-    tree = (run_git(root, ["rev-parse", f"{commit}^{{tree}}"]) or "").strip()
+    on_remote = already_on_remote(root, commit, exempt)
+    if on_remote is not None:
+        _say(f"{short} is already on {on_remote}; nothing new to review.")
+        return True
     base = expected_base(root, commit, candidates)
     if base is None:
-        on_remote = already_on_remote_base(root, commit, candidates)
-        if on_remote is not None:
-            _say(f"{short} is already on {on_remote}; nothing new to review.")
-            return True
         _say(
             f"no base to review {short} against (tried {', '.join(candidates)}); "
             "fetch the base branch or push a branch based on main",
             error=True,
         )
         return False
-    if passing_record(list_runs(state, repo_id), head_sha=commit, tree_sha=tree, base=base, allow_p2=allow_p2):
+    tree = (run_git(root, ["rev-parse", f"{commit}^{{tree}}"]) or "").strip()
+    if tree == (run_git(root, ["rev-parse", f"{base.merge_base}^{{tree}}"]) or "").strip():
+        _say(f"{short} has no changes against {base.ref}; nothing to review.")
+        return True
+    records = list_runs(state, repo_id)
+    if passing_record(records, head_sha=commit, tree_sha=tree, base=base, allow_p2=allow_p2):
         _say(f"local Loopkeeper review already passed for {short} (base {base.ref}).")
         return True
+    seen = {record.get("run_id") for record in records}
     _say(f"running local Loopkeeper review for {short} against {base.ref}...")
     gate = "--fail-on-p1" if allow_p2 else "--fail-on-p2"
     review(
@@ -397,9 +450,23 @@ def _gate_ref(
     records = list_runs(state, repo_id)
     if passing_record(records, head_sha=commit, tree_sha=tree, base=base, allow_p2=allow_p2):
         return True
-    reason = _why_not_passing(records, commit, tree, base)
+    new_runs = [record for record in records if record.get("run_id") not in seen]
+    reason = _why_not_passing(new_runs, commit, tree, base)
     _say(f"local Loopkeeper review did not record a passing result for {short} against {base.ref} ({reason}).", error=True)
     return False
+
+
+def _opted_in_by_git_dir(cwd: Path, env: Mapping[str, str], remote: str | None, pushes: Sequence[PushRef]) -> bool:
+    """The 7.3a check through git's own ``GIT_DIR``, for a repository whose work tree cannot be found."""
+    git_env = hook_git_env(env)
+    commits = [
+        commit
+        for push in pushes
+        if not push.is_deletion
+        for commit in [_resolve_commit(cwd, push.local_sha, git_env)]
+        if commit
+    ]
+    return repo_opted_in(cwd, base_candidates(cwd, remote, git_env), commits, git_env)
 
 
 def run_pre_push(
@@ -412,16 +479,23 @@ def run_pre_push(
 ) -> int:
     """Gate one ``git push``. Returns 0 to allow it, 1 to block it.
 
-    Order (spec 7.3 to 7.9a): skip variable, bare repository, repository not set
-    up, direct pushes to ``main``, then each pushed ref. The first ref without a
-    passing review blocks the push, so no model call is spent on the rest.
+    Order (spec 7.3 to 7.9b): skip variable, bare repository, repository not set
+    up, direct pushes to ``main``, then each pushed ref: already on the remote,
+    base, no changes, cached review, new review. The first ref without a passing
+    review blocks the push, so no model call is spent on the rest.
     """
     if env.get("SKIP_LOOPKEEPER_PRE_PUSH") == "1":
         return 0
-    bare, root = locate_hook_repo(cwd, env)
+    pushes = parse_push_lines(stdin_text)
+    try:
+        bare, root = locate_hook_repo(cwd, env)
+    except ConfigError:
+        if not _opted_in_by_git_dir(cwd, env, remote, pushes):
+            _say(f"no {POLICY_REL} in this repository; not set up for Loopkeeper, push allowed.")
+            return 0
+        raise
     if bare or root is None:
         return 0
-    pushes = parse_push_lines(stdin_text)
     info = resolve_repo(root)
     candidates = base_candidates(info.root, remote)
     commits: list[tuple[PushRef, str | None]] = [
@@ -441,13 +515,16 @@ def run_pre_push(
                 return 1
     state = reject_inside_work_tree(state_dir(env), info.root, "state directory")
     allow_p2 = env.get("ALLOW_P2_PUSH") == "1"
+    exempt = exempt_remote(info.root, remote)
     for push, commit in commits:
         if push.is_deletion:
             continue
         if commit is None:
             _say(f"{push.local_ref} ({push.local_sha[:7]}) does not point to a commit", error=True)
             return 1
-        if not _gate_ref(info.root, state, info.repo_id, commit, candidates, allow_p2=allow_p2, review=review):
+        if not _gate_ref(
+            info.root, state, info.repo_id, commit, candidates, exempt, allow_p2=allow_p2, review=review
+        ):
             return 1
     return 0
 
@@ -480,8 +557,8 @@ def cmd_hooks(args: argparse.Namespace) -> int:
             result = install_pre_push(
                 Path(args.repo) if args.repo else Path.cwd(), force=args.force, allow_global=args.allow_global_hooks
             )
-        except (ConfigError, OSError) as exc:
-            result = InstallResult(installed=False, reason=str(exc))
+        except Exception as exc:  # every failure is reported, with exit 2 (spec 7.15)
+            result = InstallResult(installed=False, reason=f"{exc.__class__.__name__}: {exc}")
         if args.json:
             print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
         elif result.installed:
@@ -491,7 +568,10 @@ def cmd_hooks(args: argparse.Namespace) -> int:
         return 0 if result.installed else 2
     remote = args.hook_args[0] if args.hook_args else None
     try:
-        return run_pre_push(Path.cwd(), read_push_input(sys.stdin), os.environ, remote=remote)
+        return run_pre_push(Path.cwd(), read_push_input(sys.stdin.buffer), os.environ, remote=remote)
     except (ConfigError, TrustError, OSError) as exc:
         _say(str(exc), error=True)
+        return 1
+    except Exception as exc:  # any other failure still blocks with a message (spec 7.9a)
+        _say(f"unexpected {exc.__class__.__name__}: {exc}", error=True)
         return 1

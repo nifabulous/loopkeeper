@@ -144,6 +144,29 @@ def test_local_hooks_path_wins_over_global(repo, tmp_path, monkeypatch):
     assert not (tmp_path / "global-hooks" / "pre-push").exists()
 
 
+def test_worktree_scoped_hooks_path_counts_as_this_repository(repo):
+    git(repo, "config", "extensions.worktreeConfig", "true")
+    git(repo, "config", "--worktree", "core.hooksPath", ".wt-hooks")
+    result = install_pre_push(repo)
+    assert result.installed and Path(result.target) == (repo / ".wt-hooks" / "pre-push").resolve()
+
+
+def test_included_hooks_path_counts_as_this_repository(repo, tmp_path):
+    included = tmp_path / "included.gitconfig"
+    included.write_text("[core]\n\thooksPath = .inc-hooks\n", encoding="utf-8")
+    git(repo, "config", "include.path", str(included))
+    result = install_pre_push(repo)
+    assert result.installed and Path(result.target) == (repo / ".inc-hooks" / "pre-push").resolve()
+
+
+def test_global_hooks_reason_names_the_scope(repo, tmp_path, monkeypatch):
+    global_config = tmp_path / "gitconfig"
+    global_config.write_text(f"[core]\n\thooksPath = {tmp_path / 'g'}\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    result = install_pre_push(repo)
+    assert not result.installed and "set in global git config" in result.reason
+
+
 def test_global_disabled_sentinel_wins_before_opt_in(repo, tmp_path, monkeypatch):
     global_config = tmp_path / "gitconfig"
     global_config.write_text("[core]\n\thooksPath = /dev/null\n", encoding="utf-8")
@@ -180,3 +203,12 @@ def test_cli_reports_why_it_could_not_install(tmp_path, capsys):
     assert out["installed"] is False and str(missing) in out["reason"]
     assert main(["hooks", "install", "--repo", str(missing)]) == 2
     assert "not installed" in capsys.readouterr().err
+
+
+def test_cli_reports_unexpected_install_errors(repo, monkeypatch, capsys):
+    def explode(*args, **kwargs):
+        raise RuntimeError("symlink loop")
+
+    monkeypatch.setattr("loopkeeper.local.hooks.install_pre_push", explode)
+    assert main(["hooks", "install", "--repo", str(repo)]) == 2
+    assert "RuntimeError: symlink loop" in capsys.readouterr().err

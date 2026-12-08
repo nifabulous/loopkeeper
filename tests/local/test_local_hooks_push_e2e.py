@@ -53,6 +53,11 @@ def pushable(repo, tmp_path, monkeypatch):
     stub.chmod(0o755)
     monkeypatch.setenv("PATH", os.pathsep.join([str(bin_dir), *_tool_dirs()]))
     monkeypatch.setenv("LOOPKEEPER_API_BASE_URL", UNROUTABLE_API)
+    # Fail fast even if something listens there. local-review requires the timeout
+    # to cover the output budget, so the token and byte limits are lowered with it.
+    monkeypatch.setenv("LOOPKEEPER_MAX_OUTPUT_TOKENS", "200")
+    monkeypatch.setenv("LOOPKEEPER_MAX_OUTPUT_BYTES", "800")
+    monkeypatch.setenv("LOOPKEEPER_REQUEST_TIMEOUT", "5")
     return repo
 
 
