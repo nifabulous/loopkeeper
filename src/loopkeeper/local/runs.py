@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
@@ -11,6 +12,8 @@ from ..errors import ConfigError
 from .paths import atomic_write_text, dump_json, ensure_private_dir, load_json_strict
 
 RUN_SCHEMA = 1
+# ``<UTC yyyymmddThhmmss[ffffff]Z>-<8 hex>``; other entries in a runs folder are not runs.
+RUN_ID_RE = re.compile(r"^\d{8}T\d{6}(?:\d{6})?Z-[0-9a-f]{8}$")
 RUN_FIELDS = (
     "schema",
     "run_id",
@@ -71,13 +74,15 @@ def _next_run_id(root: Path) -> str:
     time and their IDs give their true order (history relies on it).
     """
     candidate = new_run_id()
-    existing = sorted(child.name for child in root.iterdir() if not child.name.startswith("."))
+    existing = sorted(child.name for child in root.iterdir() if RUN_ID_RE.match(child.name))
     if not existing or candidate > existing[-1]:
         return candidate
     newest = _id_moment(existing[-1])
-    if newest is None:
-        raise ConfigError(f"run directory name is not a run ID: {root / existing[-1]}")
-    return new_run_id(newest + timedelta(microseconds=1))
+    try:
+        assert newest is not None
+        return new_run_id(newest + timedelta(microseconds=1))
+    except (AssertionError, OverflowError):
+        raise ConfigError(f"cannot create a run ID after {root / existing[-1]}; remove that directory") from None
 
 
 def create_run_dir(state: Path, repo_id: str) -> tuple[str, Path]:

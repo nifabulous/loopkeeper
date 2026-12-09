@@ -343,10 +343,15 @@ def repo_opted_in(
 
 
 def _same_review_target(record: Mapping[str, object], head_sha: str, tree_sha: str, base: ExpectedBase) -> bool:
+    """A committed review of this exact commit against the same merge base.
+
+    The base's spelling (``main``, ``origin/main``, ``refs/remotes/origin/main``)
+    is not compared: the merge base fixes both the diff and the trusted policy,
+    so reviews under any spelling of one base review the same change.
+    """
     return (
         record.get("head_sha") == head_sha
         and record.get("tree_sha") == tree_sha
-        and record.get("base_ref") == base.ref
         and record.get("trusted_revision") == base.merge_base
         and record.get("mode") == "committed"
     )
@@ -389,8 +394,8 @@ def _why_not_passing(records: Sequence[Mapping[str, object]], head_sha: str, tre
         if _same_review_target(record, head_sha, tree_sha, base):
             if record.get("diff_truncated") is True:
                 return (
-                    "the diff was larger than the review can read at once, so it saw only part of it; "
-                    "split the change into smaller pushes"
+                    "the change was larger than the review can read at once (diff or file list), so it "
+                    "saw only part of it; split the change into smaller pushes"
                 )
             counts = record.get("counts") if isinstance(record.get("counts"), Mapping) else {}
             return (

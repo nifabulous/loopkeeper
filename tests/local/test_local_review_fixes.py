@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+
+import pytest
 
 import loopkeeper
 from loopkeeper.cli import _FsTrustedReader, main
@@ -12,7 +15,8 @@ from loopkeeper.local import runs as runs_mod
 from loopkeeper.local.hooks import run_pre_push
 from loopkeeper.local.registry import resolve_repo
 from loopkeeper.local.runs import create_run_dir, list_runs
-from loopkeeper.local.workspace import prompt_input_truncated, resolve_base
+from loopkeeper.errors import ConfigError
+from loopkeeper.local.workspace import prompt_input_truncated, prompt_sections_cut, resolve_base, stage_workspace
 from loopkeeper.policy import load_policy
 from loopkeeper.prompt import UntrustedArtifacts, render_review_prompt
 from loopkeeper.redaction import RedactionResult, sanitize_with_metadata
@@ -65,6 +69,32 @@ def test_large_metadata_also_counts_as_truncation():
     assert prompt_input_truncated(METADATA, "small diff") is False
 
 
+def test_cut_sections_are_named():
+    assert prompt_sections_cut("m" * 70_000, "small diff") == ("metadata",)
+    assert prompt_sections_cut(METADATA, "d" * 70_000) == ("diff",)
+    assert prompt_sections_cut(METADATA, "small diff") == ()
+
+
+def test_metadata_only_cut_is_truncation_but_does_not_claim_a_cut_diff(repo, tmp_path):
+    for i in range(900):  # about 69 KB of names, over the metadata half of the prompt
+        (repo / f"untracked-file-with-a-long-name-to-fill-the-metadata-section-{i:04d}.txt").write_text("x\n")
+    base = resolve_base(repo, None)
+    staged = stage_workspace(
+        root=repo,
+        work_dir=tmp_path / "work",
+        repo_slug="local/repo",
+        base=base,
+        head_ref="HEAD",
+        mode="branch",
+        max_diff_bytes=80_000,
+        max_output_bytes=50_000,
+        key=None,
+    )
+    assert staged.prompt_truncated is True
+    metadata = json.loads((staged.untrusted_root / "metadata.json").read_text(encoding="utf-8"))
+    assert metadata["diffTruncated"] is False
+
+
 def test_review_cut_by_the_prompt_is_recorded_as_truncated(repo, model_env, fake_model, isolated_env):
     (repo / "big.txt").write_text("".join(f"line of text number {i}\n" for i in range(3000)), encoding="utf-8")
     git(repo, "add", "big.txt")
@@ -103,6 +133,24 @@ def test_run_ids_increase_even_when_the_clock_steps_back(isolated_env, monkeypat
     assert [p.name for p in sorted((state / "repos" / "0123456789abcdef" / "runs").iterdir())] == [first, second, third]
 
 
+def test_stray_entries_in_the_runs_folder_are_ignored(isolated_env):
+    state = _state(isolated_env)
+    first, _ = create_run_dir(state, "0123456789abcdef")
+    runs = state / "repos" / "0123456789abcdef" / "runs"
+    (runs / "zz-backup").mkdir()
+    (runs / "notes.txt").write_text("mine\n", encoding="utf-8")
+    second, _ = create_run_dir(state, "0123456789abcdef")
+    assert first < second
+
+
+def test_run_id_too_far_in_the_future_is_a_clear_error(isolated_env):
+    state = _state(isolated_env)
+    create_run_dir(state, "0123456789abcdef")
+    (state / "repos" / "0123456789abcdef" / "runs" / "99991231T235959999999Z-00000000").mkdir()
+    with pytest.raises(ConfigError, match="cannot create a run ID after"):
+        create_run_dir(state, "0123456789abcdef")
+
+
 # --- 3. the newest review of a commit decides the hook's cache ----------------
 
 
@@ -117,6 +165,16 @@ def test_newer_failing_review_of_the_same_commit_is_not_overridden(repo, model_e
     assert main(["local-review", "--repo", str(repo), "--committed"]) == 0
     calls = len(fake_model.calls)
     assert _push(repo) == 1  # reviews again instead of passing on the older clean run
+    assert len(fake_model.calls) == calls + 1
+
+
+def test_newer_failing_review_under_another_base_spelling_still_counts(repo, model_env, fake_model):
+    fake_model.text = CLEAN_REVIEW
+    assert main(["local-review", "--repo", str(repo), "--committed"]) == 0  # base refs/heads/main
+    fake_model.text = P1_REVIEW
+    assert main(["local-review", "--repo", str(repo), "--committed", "--base", "main"]) == 0  # same merge base
+    calls = len(fake_model.calls)
+    assert _push(repo) == 1
     assert len(fake_model.calls) == calls + 1
 
 
