@@ -343,10 +343,18 @@ def repo_opted_in(
 
 
 def _same_review_target(record: Mapping[str, object], head_sha: str, tree_sha: str, base: ExpectedBase) -> bool:
+    """A committed review of this exact commit against the same merge base.
+
+    The base ref and its tip are not compared. A committed review reads only
+    ``merge_base...head`` and the policy and context at the merge base, so commits
+    on the base after the merge base never reach the model: two bases (or two
+    spellings of one) that share this merge base give byte-identical review input.
+    ``test_bases_sharing_a_merge_base_give_identical_review_input`` pins this; if
+    the diff ever depends on the base tip, the base tip must join this key.
+    """
     return (
         record.get("head_sha") == head_sha
         and record.get("tree_sha") == tree_sha
-        and record.get("base_ref") == base.ref
         and record.get("trusted_revision") == base.merge_base
         and record.get("mode") == "committed"
     )
@@ -360,22 +368,28 @@ def passing_record(
     base: ExpectedBase,
     allow_p2: bool,
 ) -> Mapping[str, object] | None:
-    """Newest completed run that lets this exact commit through (spec 7.7).
+    """The newest completed review of this exact commit, if it lets the commit through (spec 7.7).
 
-    A run whose diff was truncated never passes: the model did not see the whole change.
+    Only the newest review counts: an older clean review never outweighs a newer
+    one that found a P1 or was invalid. Runs that failed before the model
+    answered (``status: "error"``) are not reviews and are passed over. A run that
+    failed after the reply arrived (``status: "error-after-reply"``) counts as the
+    newest review and never passes, so the hook reviews again. A run whose diff
+    was truncated never passes: the model did not see the whole change.
     """
     for record in reversed(records):
-        counts = record.get("counts")
-        if not isinstance(counts, Mapping) or not _same_review_target(record, head_sha, tree_sha, base):
+        if record.get("status") == "error" or not _same_review_target(record, head_sha, tree_sha, base):
             continue
-        if (
-            record.get("valid") is True
+        counts = record.get("counts")
+        passes = (
+            isinstance(counts, Mapping)
+            and record.get("valid") is True
             and record.get("verdict") not in (None, "UNKNOWN")
             and record.get("diff_truncated") is False
             and counts.get("p1") == 0
             and (allow_p2 or counts.get("p2") == 0)
-        ):
-            return record
+        )
+        return record if passes else None
     return None
 
 
@@ -385,8 +399,8 @@ def _why_not_passing(records: Sequence[Mapping[str, object]], head_sha: str, tre
         if _same_review_target(record, head_sha, tree_sha, base):
             if record.get("diff_truncated") is True:
                 return (
-                    f"the diff was larger than {MAX_DIFF_BYTES_LIMIT} bytes, so the review saw only part of it; "
-                    "split the change into smaller pushes"
+                    "the change was larger than the review can read at once (diff or file list), so it "
+                    "saw only part of it; split the change into smaller pushes"
                 )
             counts = record.get("counts") if isinstance(record.get("counts"), Mapping) else {}
             return (

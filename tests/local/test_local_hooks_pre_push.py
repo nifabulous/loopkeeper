@@ -226,7 +226,6 @@ def test_passing_record_matches_exact_head_only():
     [
         {"head_sha": "other"},
         {"tree_sha": "other"},
-        {"base_ref": "origin/main"},
         {"trusted_revision": "other"},
         {"mode": "branch"},
         {"valid": False},
@@ -349,11 +348,16 @@ def test_cli_run_with_same_base_is_reused(repo, model_env, fake_model):
     assert len(fake_model.calls) == 1
 
 
-def test_cli_run_with_short_base_name_is_not_reused(repo, model_env, fake_model):
+def test_cli_run_with_short_base_name_is_reused(repo, model_env, fake_model):
     fake_model.text = CLEAN_REVIEW
     assert main(["local-review", "--repo", str(repo), "--committed", "--base", "main"]) == 0
     assert _push(repo, _line("refs/heads/feature", _sha(repo))) == 0
-    assert len(fake_model.calls) == 2
+    assert len(fake_model.calls) == 1  # same merge base as refs/heads/main
+
+
+def test_base_spelling_does_not_split_the_cache_key():
+    record = _record(base_ref="origin/main")
+    assert passing_record([record], head_sha="h", tree_sha="t", base=BASE, allow_p2=False) is record
 
 
 def test_branch_mode_run_is_not_reused(repo, model_env, fake_model):
@@ -651,7 +655,7 @@ def test_truncated_review_never_passes(repo, model_env, fake_model, isolated_env
     fake_model.text = CLEAN_REVIEW
     assert _push(repo, _line("refs/heads/feature", _sha(repo))) == 1
     err = capsys.readouterr().err
-    assert "larger than 100000 bytes" in err and "split the change" in err
+    assert "larger than the review can read at once" in err and "split the change" in err
     assert _runs(repo, isolated_env)[0]["diff_truncated"] is True
 
 

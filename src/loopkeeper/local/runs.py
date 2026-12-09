@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..errors import ConfigError
 from .paths import atomic_write_text, dump_json, ensure_private_dir, load_json_strict
 
 RUN_SCHEMA = 1
+# A run that failed after the model replied: unlike "error", it may hide a review
+# that found problems, so it is never passed over (spec 7.7).
+STATUS_ERROR_AFTER_REPLY = "error-after-reply"
+# ``<UTC yyyymmddThhmmss[ffffff]Z>-<8 hex>``; other entries in a runs folder are not runs.
+RUN_ID_RE = re.compile(r"^\d{8}T\d{6}(?:\d{6})?Z-[0-9a-f]{8}$")
 RUN_FIELDS = (
     "schema",
     "run_id",
@@ -54,16 +60,45 @@ def runs_root(state: Path, repo_id: str) -> Path:
     return state / "repos" / repo_id / "runs"
 
 
+def _id_moment(run_id: str) -> datetime | None:
+    stamp = run_id.split("-", 1)[0]
+    for fmt in ("%Y%m%dT%H%M%S%fZ", "%Y%m%dT%H%M%SZ"):
+        try:
+            return datetime.strptime(stamp, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def _next_run_id(root: Path) -> str:
+    """A run ID that sorts after every existing one, even if the clock stepped back.
+
+    Called under the review lock, so runs of one repository are created one at a
+    time and their IDs give their true order (history relies on it).
+    """
+    candidate = new_run_id()
+    existing = sorted(child.name for child in root.iterdir() if RUN_ID_RE.match(child.name))
+    if not existing or candidate > existing[-1]:
+        return candidate
+    newest = _id_moment(existing[-1])
+    try:
+        assert newest is not None
+        return new_run_id(newest + timedelta(microseconds=1))
+    except (AssertionError, OverflowError):
+        raise ConfigError(f"cannot create a run ID after {root / existing[-1]}; remove that directory") from None
+
+
 def create_run_dir(state: Path, repo_id: str) -> tuple[str, Path]:
     root = ensure_private_dir(runs_root(state, repo_id))
-    while True:
-        run_id = new_run_id()
+    for _ in range(100):
+        run_id = _next_run_id(root)
         path = root / run_id
         try:
             path.mkdir(mode=0o700)
         except FileExistsError:
             continue
         return run_id, path
+    raise ConfigError(f"could not create a new run directory under {root}")
 
 
 def write_run_record(run_dir: Path, record: Mapping[str, object]) -> None:

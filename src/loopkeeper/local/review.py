@@ -18,7 +18,16 @@ from .credentials import LocalSettings, resolve_local_settings
 from .locks import require_posix_locking, review_lock
 from .paths import config_file, default_trust_key_file, reject_inside_work_tree, state_dir
 from .registry import RepoInfo, register, resolve_repo
-from .runs import MODES, RUN_SCHEMA, TRIGGERS, create_run_dir, redact_error, utc_now, write_run_record
+from .runs import (
+    MODES,
+    RUN_SCHEMA,
+    STATUS_ERROR_AFTER_REPLY,
+    TRIGGERS,
+    create_run_dir,
+    redact_error,
+    utc_now,
+    write_run_record,
+)
 from .workspace import (
     DEFAULT_MAX_DIFF_BYTES,
     MAX_DIFF_BYTES_LIMIT,
@@ -35,7 +44,7 @@ _EXPECTED_ERRORS = (ConfigError, ManifestError, TrustError, SecurityError, Trans
 
 def add_local_review_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--repo", default=None, help="path inside the repository (default: current directory)")
-    parser.add_argument("--base", default=None, help="base ref (default: main, origin/main, master, origin/master)")
+    parser.add_argument("--base", default=None, help="base ref (default: origin/main, origin/master, main, master, as full ref names)")
     parser.add_argument("--head", default="HEAD", help="revision to review (default: HEAD)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--staged", dest="mode", action="store_const", const="staged", help="review the index")
@@ -123,7 +132,7 @@ def _dry_run(args: argparse.Namespace, info: RepoInfo, base: BaseRef, key_path: 
             "changed_files": list(collected.changed_files),
             "untracked_files": list(collected.untracked_files),
             "diff_bytes": len(collected.diff.encode("utf-8")),
-            "diff_truncated": collected.diff_truncated,
+            "diff_truncated": collected.diff_truncated or staged.prompt_truncated,
             "context_files": list(staged.context_files),
             "key_file": str(key_path),
             "key_status": "present" if key is not None else "would-create",
@@ -203,7 +212,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
                     tree_sha=collected.tree_sha,
                     trusted_revision=collected.trusted_revision,
                     changed_files=list(collected.changed_files),
-                    diff_truncated=collected.diff_truncated,
+                    diff_truncated=collected.diff_truncated or staged.prompt_truncated,
                 )
                 run_review(
                     manifest_path=staged.manifest_path,
@@ -212,6 +221,9 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
                     output_dir=run_dir,
                     key_file=key.path,
                     model_config=model_config,
+                    # A failure from here on may have hidden a reply that found
+                    # problems, so it is not recorded as a plain "error".
+                    on_reply=lambda: record.update(status=STATUS_ERROR_AFTER_REPLY),
                 )
             review_md = (run_dir / "review.md").read_text(encoding="utf-8")
             trailer = json.loads((run_dir / "trailer.json").read_text(encoding="utf-8"))

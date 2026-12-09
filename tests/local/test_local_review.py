@@ -49,7 +49,7 @@ def test_review_records_run_and_keeps_environment(repo, model_env, fake_model, i
     assert run["status"] == "complete" and run["valid"] is True
     assert run["counts"] == {"p1": 0, "p2": 1, "p3": 0, "newOrOpen": 1, "resolved": 0}
     assert run["mode"] == "committed" and run["trigger"] == "cli"
-    assert run["tree_sha"] and run["base_ref"] == "main"
+    assert run["tree_sha"] and run["base_ref"] == "refs/heads/main"
     assert run["exit_code"] == 0 and run["error"] is None
     info = resolve_repo(repo)
     assert [r["run_id"] for r in list_runs(_state(isolated_env), info.repo_id)] == [run["run_id"]]

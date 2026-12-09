@@ -54,6 +54,28 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - History parsing kept a valid round's validation but dropped its explicit
   trailer, so a history written by `render_history` and read back lost its
   findings and could arbitrate an open P1 to `MERGE-CLEAN`.
+- `local-review` recorded a diff over about 60 KB as untruncated although the
+  review prompt, which gives the metadata and the diff equal halves of its
+  120,000-byte input, cut it. Such runs (and runs whose file lists were cut)
+  are now recorded as truncated, so the pre-push hook blocks them instead of
+  passing a partial review.
+- The pre-push hook passed a commit on an older clean review even when a newer
+  review of the same commit found a P1 or was invalid. The newest review now
+  decides; runs that failed before the model answered are passed over. A run
+  that failed after the model replied is recorded as `error-after-reply` and
+  counts as the newest review, so the hook reviews the commit again. Reviews
+  are matched on the merge base, so `--base main` and
+  `--base refs/remotes/origin/main` count as the same base when they give the
+  same merge base.
+- Run IDs follow the order runs were created even if the clock steps back,
+  and a stray file or folder in the runs directory no longer blocks reviews.
+- `local-review`'s default base is now the first of `refs/remotes/origin/main`,
+  `refs/remotes/origin/master`, `refs/heads/main` and `refs/heads/master`, so a
+  stale local `main` no longer pulls merged work into the review, a ref named
+  `origin/main` cannot shadow the base, and the pre-push hook can reuse a hand
+  review. In a fork with an `upstream` remote the hook may choose
+  `upstream/main` where a hand review uses `origin/main`; pass `--base` to
+  match it.
 
 ## [0.1.1] - 2026-09-01
 

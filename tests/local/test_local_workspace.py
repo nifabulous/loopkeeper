@@ -45,7 +45,7 @@ def test_unsafe_trusted_paths_are_rejected(raw):
 
 
 def test_resolve_base_prefers_main_and_honors_request(repo):
-    assert resolve_base(repo, None).ref == "main"
+    assert resolve_base(repo, None).ref == "refs/heads/main"
     assert resolve_base(repo, "feature").ref == "feature"
     with pytest.raises(ConfigError, match="not found"):
         resolve_base(repo, "nope")
