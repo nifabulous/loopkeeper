@@ -251,3 +251,41 @@ def test_review_against_one_base_covers_another_with_the_same_merge_base(repo, m
     calls = len(fake_model.calls)
     assert _push(repo) == 0  # the hook's base is main; the reviewed input is the same
     assert len(fake_model.calls) == calls
+
+
+# --- 6. a failure after the model replied is not passed over -----------------
+
+
+def _fail_after_reply(monkeypatch) -> None:
+    import loopkeeper.artifacts as artifacts
+
+    def _broken(output_dir, files):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(artifacts, "write_artifacts", _broken)
+
+
+def test_failure_after_the_reply_is_recorded_apart_from_a_plain_error(
+    repo, model_env, fake_model, isolated_env, monkeypatch
+):
+    fake_model.error = TransportError("connection refused")
+    main(["local-review", "--repo", str(repo), "--committed"])
+    fake_model.error = None
+    fake_model.text = P1_REVIEW
+    _fail_after_reply(monkeypatch)
+    main(["local-review", "--repo", str(repo), "--committed"])
+    statuses = [run["status"] for run in _runs(repo, isolated_env)]
+    assert statuses == ["error", "error-after-reply"]
+
+
+def test_failure_after_the_reply_does_not_let_an_older_clean_review_pass(repo, model_env, fake_model, monkeypatch):
+    fake_model.text = CLEAN_REVIEW
+    assert main(["local-review", "--repo", str(repo), "--committed"]) == 0
+    fake_model.text = P1_REVIEW  # the reply that is then lost
+    with monkeypatch.context() as patch:
+        _fail_after_reply(patch)
+        main(["local-review", "--repo", str(repo), "--committed"])
+    fake_model.text = CLEAN_REVIEW
+    calls = len(fake_model.calls)
+    assert _push(repo) == 0  # reviewed again rather than passing on the older clean run
+    assert len(fake_model.calls) == calls + 1

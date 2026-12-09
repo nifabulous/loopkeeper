@@ -18,7 +18,16 @@ from .credentials import LocalSettings, resolve_local_settings
 from .locks import require_posix_locking, review_lock
 from .paths import config_file, default_trust_key_file, reject_inside_work_tree, state_dir
 from .registry import RepoInfo, register, resolve_repo
-from .runs import MODES, RUN_SCHEMA, TRIGGERS, create_run_dir, redact_error, utc_now, write_run_record
+from .runs import (
+    MODES,
+    RUN_SCHEMA,
+    STATUS_ERROR_AFTER_REPLY,
+    TRIGGERS,
+    create_run_dir,
+    redact_error,
+    utc_now,
+    write_run_record,
+)
 from .workspace import (
     DEFAULT_MAX_DIFF_BYTES,
     MAX_DIFF_BYTES_LIMIT,
@@ -212,6 +221,9 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
                     output_dir=run_dir,
                     key_file=key.path,
                     model_config=model_config,
+                    # A failure from here on may have hidden a reply that found
+                    # problems, so it is not recorded as a plain "error".
+                    on_reply=lambda: record.update(status=STATUS_ERROR_AFTER_REPLY),
                 )
             review_md = (run_dir / "review.md").read_text(encoding="utf-8")
             trailer = json.loads((run_dir / "trailer.json").read_text(encoding="utf-8"))

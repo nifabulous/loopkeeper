@@ -372,8 +372,10 @@ def passing_record(
 
     Only the newest review counts: an older clean review never outweighs a newer
     one that found a P1 or was invalid. Runs that failed before the model
-    answered (``status: "error"``) are not reviews and are passed over. A run whose
-    diff was truncated never passes: the model did not see the whole change.
+    answered (``status: "error"``) are not reviews and are passed over. A run that
+    failed after the reply arrived (``status: "error-after-reply"``) counts as the
+    newest review and never passes, so the hook reviews again. A run whose diff
+    was truncated never passes: the model did not see the whole change.
     """
     for record in reversed(records):
         if record.get("status") == "error" or not _same_review_target(record, head_sha, tree_sha, base):

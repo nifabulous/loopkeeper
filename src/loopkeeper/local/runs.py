@@ -12,6 +12,9 @@ from ..errors import ConfigError
 from .paths import atomic_write_text, dump_json, ensure_private_dir, load_json_strict
 
 RUN_SCHEMA = 1
+# A run that failed after the model replied: unlike "error", it may hide a review
+# that found problems, so it is never passed over (spec 7.7).
+STATUS_ERROR_AFTER_REPLY = "error-after-reply"
 # ``<UTC yyyymmddThhmmss[ffffff]Z>-<8 hex>``; other entries in a runs folder are not runs.
 RUN_ID_RE = re.compile(r"^\d{8}T\d{6}(?:\d{6})?Z-[0-9a-f]{8}$")
 RUN_FIELDS = (

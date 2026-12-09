@@ -195,8 +195,12 @@ def run_review(
     output_dir: Path,
     key_file: Path | None,
     model_config: ModelConfiguration | None = None,
+    on_reply: Callable[[], None] | None = None,
 ) -> int:
     """Run one review and write ``review.md`` and ``trailer.json`` to *output_dir*.
+
+    *on_reply*, if given, is called as soon as the model's reply has arrived, so a
+    caller can tell a failure after the reply from one before it.
 
     ``key_file`` is required for caller-attested manifests. With
     ``model_config`` None the model binding comes from the process
@@ -292,6 +296,8 @@ def run_review(
 
     # Call model (may raise TransportError)
     response = request_model(model_request, transport_config)
+    if on_reply is not None:
+        on_reply()
 
     # Sanitize before trailer parse, markdown rendering, or persistence
     # Use sanitize which redacts secrets, emails, etc.

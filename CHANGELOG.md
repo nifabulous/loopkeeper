@@ -61,7 +61,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   passing a partial review.
 - The pre-push hook passed a commit on an older clean review even when a newer
   review of the same commit found a P1 or was invalid. The newest review now
-  decides; runs that failed before the model answered are passed over. Reviews
+  decides; runs that failed before the model answered are passed over. A run
+  that failed after the model replied is recorded as `error-after-reply` and
+  counts as the newest review, so the hook reviews the commit again. Reviews
   are matched on the merge base, so `--base main` and
   `--base refs/remotes/origin/main` count as the same base when they give the
   same merge base.
