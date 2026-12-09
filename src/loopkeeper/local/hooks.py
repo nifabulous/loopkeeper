@@ -345,9 +345,12 @@ def repo_opted_in(
 def _same_review_target(record: Mapping[str, object], head_sha: str, tree_sha: str, base: ExpectedBase) -> bool:
     """A committed review of this exact commit against the same merge base.
 
-    The base's spelling (``main``, ``origin/main``, ``refs/remotes/origin/main``)
-    is not compared: the merge base fixes both the diff and the trusted policy,
-    so reviews under any spelling of one base review the same change.
+    The base ref and its tip are not compared. A committed review reads only
+    ``merge_base...head`` and the policy and context at the merge base, so commits
+    on the base after the merge base never reach the model: two bases (or two
+    spellings of one) that share this merge base give byte-identical review input.
+    ``test_bases_sharing_a_merge_base_give_identical_review_input`` pins this; if
+    the diff ever depends on the base tip, the base tip must join this key.
     """
     return (
         record.get("head_sha") == head_sha

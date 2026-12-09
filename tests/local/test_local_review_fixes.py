@@ -16,7 +16,13 @@ from loopkeeper.local.hooks import run_pre_push
 from loopkeeper.local.registry import resolve_repo
 from loopkeeper.local.runs import create_run_dir, list_runs
 from loopkeeper.errors import ConfigError
-from loopkeeper.local.workspace import prompt_input_truncated, prompt_sections_cut, resolve_base, stage_workspace
+from loopkeeper.local.workspace import (
+    collect_diff,
+    prompt_input_truncated,
+    prompt_sections_cut,
+    resolve_base,
+    stage_workspace,
+)
 from loopkeeper.policy import load_policy
 from loopkeeper.prompt import UntrustedArtifacts, render_review_prompt
 from loopkeeper.redaction import RedactionResult, sanitize_with_metadata
@@ -208,4 +214,40 @@ def test_hand_review_with_the_default_base_satisfies_the_hook(repo, model_env, f
     assert main(["local-review", "--repo", str(repo), "--committed"]) == 0
     calls = len(fake_model.calls)
     assert _push(repo) == 0
+    assert len(fake_model.calls) == calls
+
+
+# --- 5. the cache key: bases that share a merge base review the same input -----
+
+
+def _diverge_bases(repo: Path) -> None:
+    """`main` and `release` both move on after the merge base, with different commits."""
+    git(repo, "checkout", "-q", "-b", "release", "main")
+    (repo / "release.txt").write_text("release only\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "release work")
+    git(repo, "checkout", "-q", "main")
+    (repo / "main.txt").write_text("main only\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "main work")
+    git(repo, "checkout", "-q", "feature")
+
+
+def test_bases_sharing_a_merge_base_give_identical_review_input(repo):
+    _diverge_bases(repo)
+    on_main = collect_diff(repo, resolve_base(repo, "main"), "HEAD", "committed", 100_000)
+    on_release = collect_diff(repo, resolve_base(repo, "release"), "HEAD", "committed", 100_000)
+    assert _sha(repo, "main") != _sha(repo, "release")
+    assert on_main.trusted_revision == on_release.trusted_revision  # same merge base
+    assert on_main.diff == on_release.diff  # the bases' own commits are in neither
+    assert on_main.changed_files == on_release.changed_files == ("app.py",)
+    assert "main only" not in on_main.diff and "release only" not in on_release.diff
+
+
+def test_review_against_one_base_covers_another_with_the_same_merge_base(repo, model_env, fake_model):
+    _diverge_bases(repo)
+    fake_model.text = CLEAN_REVIEW
+    assert main(["local-review", "--repo", str(repo), "--committed", "--base", "release"]) == 0
+    calls = len(fake_model.calls)
+    assert _push(repo) == 0  # the hook's base is main; the reviewed input is the same
     assert len(fake_model.calls) == calls
