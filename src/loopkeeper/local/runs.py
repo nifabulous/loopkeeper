@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..errors import ConfigError
@@ -54,16 +54,43 @@ def runs_root(state: Path, repo_id: str) -> Path:
     return state / "repos" / repo_id / "runs"
 
 
+def _id_moment(run_id: str) -> datetime | None:
+    stamp = run_id.split("-", 1)[0]
+    for fmt in ("%Y%m%dT%H%M%S%fZ", "%Y%m%dT%H%M%SZ"):
+        try:
+            return datetime.strptime(stamp, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def _next_run_id(root: Path) -> str:
+    """A run ID that sorts after every existing one, even if the clock stepped back.
+
+    Called under the review lock, so runs of one repository are created one at a
+    time and their IDs give their true order (history relies on it).
+    """
+    candidate = new_run_id()
+    existing = sorted(child.name for child in root.iterdir() if not child.name.startswith("."))
+    if not existing or candidate > existing[-1]:
+        return candidate
+    newest = _id_moment(existing[-1])
+    if newest is None:
+        raise ConfigError(f"run directory name is not a run ID: {root / existing[-1]}")
+    return new_run_id(newest + timedelta(microseconds=1))
+
+
 def create_run_dir(state: Path, repo_id: str) -> tuple[str, Path]:
     root = ensure_private_dir(runs_root(state, repo_id))
-    while True:
-        run_id = new_run_id()
+    for _ in range(100):
+        run_id = _next_run_id(root)
         path = root / run_id
         try:
             path.mkdir(mode=0o700)
         except FileExistsError:
             continue
         return run_id, path
+    raise ConfigError(f"could not create a new run directory under {root}")
 
 
 def write_run_record(run_dir: Path, record: Mapping[str, object]) -> None:

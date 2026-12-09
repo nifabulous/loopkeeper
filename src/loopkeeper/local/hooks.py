@@ -360,22 +360,26 @@ def passing_record(
     base: ExpectedBase,
     allow_p2: bool,
 ) -> Mapping[str, object] | None:
-    """Newest completed run that lets this exact commit through (spec 7.7).
+    """The newest completed review of this exact commit, if it lets the commit through (spec 7.7).
 
-    A run whose diff was truncated never passes: the model did not see the whole change.
+    Only the newest review counts: an older clean review never outweighs a newer
+    one that found a P1 or was invalid. Runs that failed before the model
+    answered (``status: "error"``) are not reviews and are passed over. A run whose
+    diff was truncated never passes: the model did not see the whole change.
     """
     for record in reversed(records):
-        counts = record.get("counts")
-        if not isinstance(counts, Mapping) or not _same_review_target(record, head_sha, tree_sha, base):
+        if record.get("status") == "error" or not _same_review_target(record, head_sha, tree_sha, base):
             continue
-        if (
-            record.get("valid") is True
+        counts = record.get("counts")
+        passes = (
+            isinstance(counts, Mapping)
+            and record.get("valid") is True
             and record.get("verdict") not in (None, "UNKNOWN")
             and record.get("diff_truncated") is False
             and counts.get("p1") == 0
             and (allow_p2 or counts.get("p2") == 0)
-        ):
-            return record
+        )
+        return record if passes else None
     return None
 
 
@@ -385,7 +389,7 @@ def _why_not_passing(records: Sequence[Mapping[str, object]], head_sha: str, tre
         if _same_review_target(record, head_sha, tree_sha, base):
             if record.get("diff_truncated") is True:
                 return (
-                    f"the diff was larger than {MAX_DIFF_BYTES_LIMIT} bytes, so the review saw only part of it; "
+                    "the diff was larger than the review can read at once, so it saw only part of it; "
                     "split the change into smaller pushes"
                 )
             counts = record.get("counts") if isinstance(record.get("counts"), Mapping) else {}

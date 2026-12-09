@@ -179,7 +179,7 @@ def test_head_relative_base_is_refused(repo, ref):
 
 def test_default_base_falls_back_to_master_not_head(repo):
     git(repo, "branch", "-m", "main", "master")
-    assert resolve_base(repo, None).ref == "master"
+    assert resolve_base(repo, None).ref == "refs/heads/master"
 
 
 def test_default_base_without_main_or_master_is_refused(repo):
@@ -282,7 +282,7 @@ def test_hook_git_environment_is_ignored(repo, tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git" / "index"))
     info = resolve_repo(repo / "docs")
     assert info.root == repo.resolve()
-    assert resolve_base(repo, None).ref == "main"
+    assert resolve_base(repo, None).ref == "refs/heads/main"
 
 
 # --- 11. run ordering and registry identity --------------------------------

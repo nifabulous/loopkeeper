@@ -651,7 +651,7 @@ def test_truncated_review_never_passes(repo, model_env, fake_model, isolated_env
     fake_model.text = CLEAN_REVIEW
     assert _push(repo, _line("refs/heads/feature", _sha(repo))) == 1
     err = capsys.readouterr().err
-    assert "larger than 100000 bytes" in err and "split the change" in err
+    assert "larger than the review can read at once" in err and "split the change" in err
     assert _runs(repo, isolated_env)[0]["diff_truncated"] is True
 
 

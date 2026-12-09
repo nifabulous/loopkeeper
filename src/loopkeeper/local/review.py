@@ -35,7 +35,7 @@ _EXPECTED_ERRORS = (ConfigError, ManifestError, TrustError, SecurityError, Trans
 
 def add_local_review_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--repo", default=None, help="path inside the repository (default: current directory)")
-    parser.add_argument("--base", default=None, help="base ref (default: main, origin/main, master, origin/master)")
+    parser.add_argument("--base", default=None, help="base ref (default: origin/main, origin/master, main, master, as full ref names)")
     parser.add_argument("--head", default="HEAD", help="revision to review (default: HEAD)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--staged", dest="mode", action="store_const", const="staged", help="review the index")
@@ -123,7 +123,7 @@ def _dry_run(args: argparse.Namespace, info: RepoInfo, base: BaseRef, key_path: 
             "changed_files": list(collected.changed_files),
             "untracked_files": list(collected.untracked_files),
             "diff_bytes": len(collected.diff.encode("utf-8")),
-            "diff_truncated": collected.diff_truncated,
+            "diff_truncated": collected.diff_truncated or staged.prompt_truncated,
             "context_files": list(staged.context_files),
             "key_file": str(key_path),
             "key_status": "present" if key is not None else "would-create",
@@ -203,7 +203,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
                     tree_sha=collected.tree_sha,
                     trusted_revision=collected.trusted_revision,
                     changed_files=list(collected.changed_files),
-                    diff_truncated=collected.diff_truncated,
+                    diff_truncated=collected.diff_truncated or staged.prompt_truncated,
                 )
                 run_review(
                     manifest_path=staged.manifest_path,

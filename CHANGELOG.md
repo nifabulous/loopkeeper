@@ -54,6 +54,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - History parsing kept a valid round's validation but dropped its explicit
   trailer, so a history written by `render_history` and read back lost its
   findings and could arbitrate an open P1 to `MERGE-CLEAN`.
+- `local-review` recorded a diff over about 60 KB as untruncated although the
+  review prompt, which gives the metadata and the diff equal halves of its
+  120,000-byte input, cut it. Such runs are now recorded as truncated, so the
+  pre-push hook blocks them instead of passing a partial review.
+- The pre-push hook passed a commit on an older clean review even when a newer
+  review of the same commit found a P1 or was invalid. The newest review now
+  decides; runs that failed before the model answered are passed over.
+- Run IDs follow the order runs were created even if the clock steps back.
+- `local-review`'s default base is now the first of `refs/remotes/origin/main`,
+  `refs/remotes/origin/master`, `refs/heads/main` and `refs/heads/master`, so a
+  stale local `main` no longer pulls merged work into the review, a ref named
+  `origin/main` cannot shadow the base, and a hand review uses the same base
+  name as the pre-push hook, which can then reuse it.
 
 ## [0.1.1] - 2026-09-01
 

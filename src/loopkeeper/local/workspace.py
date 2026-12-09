@@ -39,7 +39,11 @@ MAX_CONTEXT_FILES = 64
 MAX_TRUST_KEY_BYTES = 64 * 1024
 MAX_LISTED_FILES = 1000
 TRUNCATION_NOTICE = "\n\n[truncated local diff at byte cap]\n"
-BASE_CANDIDATES = ("main", "origin/main", "master", "origin/master")
+# Full ref names, remote-tracking first: a local tag or branch named ``origin/main``
+# cannot shadow them, a stale local ``main`` does not pull other people's merged work
+# into the review, and the pre-push hook spells its bases the same way, so a hand
+# review can satisfy the hook's cache.
+BASE_CANDIDATES = ("refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master")
 # Diff options that stop repository attributes and user config from changing what
 # the model sees: a committed ``.gitattributes`` with ``-diff`` or a textconv
 # driver, or ``diff.external``, would otherwise replace the patch.
@@ -96,6 +100,34 @@ class StagedWorkspace:
     collected: CollectedDiff
     context_files: tuple[str, ...]
     signed: bool
+    prompt_truncated: bool = False
+
+
+def prompt_input_truncated(metadata_text: str, diff_text: str) -> bool:
+    """True when the review prompt would cut the metadata or the diff.
+
+    ``prompt.render_review_prompt`` gives each untrusted section an equal share of
+    ``prompt.MAX_INPUT_BYTES`` after sanitizing it, so a diff can be cut well below
+    ``--max-diff-bytes`` with only a marker inside the prompt. This repeats that
+    split for the two sections local review sends (metadata and diff); a test
+    holds it to the real prompt at the boundary.
+    """
+    from ..prompt import MAX_INPUT_BYTES as PROMPT_INPUT_BYTES
+    from ..redaction import sanitize_with_metadata
+    from ..untrusted import wrap_untrusted, wrap_untrusted_bounded
+
+    sections = [
+        (label, sanitize_with_metadata(text, profile="code-review").text)
+        for label, text in (("metadata", metadata_text), ("diff", diff_text))
+    ]
+    empty = [len(wrap_untrusted_bounded(label, "", PROMPT_INPUT_BYTES).encode("utf-8")) for label, _ in sections]
+    content_budget = PROMPT_INPUT_BYTES - (len(sections) - 1) - sum(empty)
+    base_share, remainder = divmod(content_budget, len(sections))
+    for index, ((label, text), fence) in enumerate(zip(sections, empty)):
+        budget = fence + base_share + (1 if index < remainder else 0)
+        if len(wrap_untrusted(label, text).encode("utf-8")) > budget:
+            return True
+    return False
 
 
 def check_revision(value: str, label: str) -> str:
@@ -106,7 +138,7 @@ def check_revision(value: str, label: str) -> str:
 
 
 def resolve_base(root: Path, requested: str | None) -> BaseRef:
-    """``--base`` if given, else the first of main, origin/main, master, origin/master that resolves.
+    """``--base`` if given, else the first of ``BASE_CANDIDATES`` that resolves (remote-tracking first).
 
     Refs relative to HEAD are refused: the trusted revision is the merge base, so a
     HEAD-relative base would let the author's own commits supply the review policy.
@@ -126,7 +158,7 @@ def resolve_base(root: Path, requested: str | None) -> BaseRef:
     if requested:
         raise ConfigError(f'base ref "{requested}" not found')
     raise ConfigError(
-        "could not resolve a base revision (tried main, origin/main, master, origin/master); "
+        f"could not resolve a base revision (tried {', '.join(BASE_CANDIDATES)}); "
         "pass --base with the branch you merge into"
     )
 
@@ -498,6 +530,9 @@ def stage_workspace(
         "diffTruncated": collected.diff_truncated,
         "fileListsTruncated": collected.file_lists_truncated,
     }
+    prompt_truncated = prompt_input_truncated(json.dumps(metadata, indent=2) + "\n", collected.diff)
+    if prompt_truncated:
+        metadata["diffTruncated"] = True  # tell the model too; the prompt adds its own marker
     (untrusted_root / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     (untrusted_root / "diff.patch").write_text(collected.diff, encoding="utf-8")
 
@@ -520,4 +555,5 @@ def stage_workspace(
         collected=collected,
         context_files=tuple(context_files),
         signed=key is not None,
+        prompt_truncated=prompt_truncated,
     )
