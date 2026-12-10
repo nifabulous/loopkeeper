@@ -71,8 +71,10 @@ def previous_finding_from_line(line: str) -> PreviousFinding:
     "ASCII" is about the line as written, which is what the model reads: a ``\\u00e9`` escape is ASCII
     and decodes to a non-ASCII field value, on purpose. Local review writes every non-ASCII character
     of a finding (an accented file name, U+2028, a lone surrogate) as an escape, so
-    that it can never split a line or fail to encode; rejecting the decoded value would lock
-    such a branch out of review.
+    that it can never split a line or fail to encode. The decoded value must stay exact, not be
+    rejected or cleaned: the arbiter identifies a finding by its ``file`` and ``cat`` as the model
+    wrote them, so a model that echoes a listed finding with a changed ``file`` is reported as
+    ``AMBIGUOUS-IDENTITY``, and rejecting the value would lock such a branch out of review.
     """
     if not line.isascii():
         raise ValueError("a line is not ASCII (non-ASCII text must be written as \\u escapes)")
