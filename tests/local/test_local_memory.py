@@ -330,3 +330,15 @@ def test_a_history_the_schema_rejects_does_not_lock_the_branch_out_of_review(rep
     capsys.readouterr()
     assert main(["local-history", "--repo", str(repo)]) == 2
     assert "repeated RESOLVED" in capsys.readouterr().err
+
+
+def test_a_p0_finding_is_listed_as_p1_and_does_not_stop_the_next_review(repo, model_env, fake_model):
+    p0_review = (
+        "Blocker.\n\n"
+        '<!-- loopkeeper-verdict: {"schema":2,"verdict":"BLOCK","findings":['
+        '{"sev":"P0","state":"NEW","file":"app.py","cat":"security","id":"p0-thing"}]} -->'
+    )
+    _review(repo, fake_model, p0_review)
+    _commit(repo)
+    _review(repo, fake_model, CLEAN_REVIEW)  # still runs
+    assert _sent(fake_model) == [{"cat": "security", "file": "app.py", "id": "p0-thing", "sev": "P1"}]

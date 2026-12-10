@@ -84,3 +84,19 @@ def test_a_line_that_is_not_a_compact_finding_is_a_configuration_error(tmp_path,
 def test_a_compact_finding_with_a_note_is_accepted(tmp_path):
     (tmp_path / "open.jsonl").write_text(_line(note="n" * 300), encoding="utf-8")
     assert [f.id for f in _read_open_findings(tmp_path, {"open_findings": "open.jsonl"})] == ["unsafe-print"]
+
+
+def test_an_escaped_non_ascii_value_is_accepted_because_the_line_is_ascii_as_written(tmp_path):
+    # Local review writes every non-ASCII character as an escape, so a file name such as cafe with an
+    # accent, or U+2028, stays on one ASCII line. Rejecting the decoded value would lock the branch out.
+    (tmp_path / "open.jsonl").write_text(
+        '{"cat":"security","file":"caf\\u00e9\\u2028.py","id":"a","sev":"P1"}\n', encoding="utf-8"
+    )
+    [finding] = _read_open_findings(tmp_path, {"open_findings": "open.jsonl"})
+    assert finding.id == "a" and finding.line.isascii()
+
+
+@pytest.mark.parametrize("sev", ["P0", "P1", "P2", "P3"])
+def test_every_trailer_severity_is_accepted(tmp_path, sev):
+    (tmp_path / "open.jsonl").write_text(_line(sev=sev), encoding="utf-8")
+    assert len(_read_open_findings(tmp_path, {"open_findings": "open.jsonl"})) == 1

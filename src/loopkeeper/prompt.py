@@ -45,7 +45,7 @@ OPEN_FINDINGS_NOTE = (
 # The compact record of one open finding, as one ASCII JSON line (spec step 4b, PRD FR-05).
 FINDING_REQUIRED_FIELDS = ("id", "sev", "file", "cat")
 FINDING_FIELDS = (*FINDING_REQUIRED_FIELDS, "note")
-FINDING_SEVERITIES = ("P1", "P2", "P3")
+FINDING_SEVERITIES = ("P0", "P1", "P2", "P3")  # the trailer allows P0; the arbiter folds it into P1
 FINDING_ID_MAX = 64  # schema._IDENTITY_MAX_LEN
 FINDING_CAT_MAX = 64
 FINDING_FILE_MAX = 256  # schema._FILE_MAX_LEN
@@ -63,10 +63,16 @@ class PreviousFinding:
 def previous_finding_from_line(line: str) -> PreviousFinding:
     """Parse one line of an open-findings file; raise ``ValueError`` unless it is a compact finding.
 
-    The line must be an ASCII JSON object with the text fields ``id``, ``sev`` (P1 to P3), ``file``
+    The line must be an ASCII JSON object with the text fields ``id``, ``sev`` (P0 to P3), ``file``
     and ``cat``, and optionally a ``note`` of at most ``MAX_FINDING_NOTE_BYTES`` as written, within the
     schema's own length limits, and nothing else. A caller cannot send anything larger or other than
     a finding record through this block.
+
+    "ASCII" is about the line as written, which is what the model reads: a ``\\u00e9`` escape is ASCII
+    and decodes to a non-ASCII field value, on purpose. Local review writes every non-ASCII character
+    of a finding (an accented file name, U+2028, a lone surrogate) as an escape, so
+    that it can never split a line or fail to encode; rejecting the decoded value would lock
+    such a branch out of review.
     """
     if not line.isascii():
         raise ValueError("a line is not ASCII (non-ASCII text must be written as \\u escapes)")
@@ -88,7 +94,7 @@ def previous_finding_from_line(line: str) -> PreviousFinding:
     if item.get("sev") is None:
         raise ValueError("a line is missing sev")
     if item["sev"] not in FINDING_SEVERITIES:
-        raise ValueError("a line has a bad sev (P1, P2 or P3)")
+        raise ValueError("a line has a bad sev (P0, P1, P2 or P3)")
     note = item.get("note")
     if note is not None and (not isinstance(note, str) or len(json.dumps(note)) - 2 > MAX_FINDING_NOTE_BYTES):
         raise ValueError(f"a line has a bad note (text of at most {MAX_FINDING_NOTE_BYTES} bytes as written)")
