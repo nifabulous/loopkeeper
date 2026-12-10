@@ -17,6 +17,7 @@ from ..review_output import summarize_trailer
 from .credentials import LocalSettings, resolve_local_settings
 from .locks import require_posix_locking, review_lock
 from .paths import config_file, default_trust_key_file, reject_inside_work_tree, state_dir
+from .git import run_git
 from .registry import RepoInfo, register, resolve_repo
 from .runs import (
     MODES,
@@ -64,6 +65,12 @@ def add_local_review_arguments(parser: argparse.ArgumentParser) -> None:
     gate.add_argument("--fail-on-p2", dest="gate", action="store_const", const="p2", help="exit 5 on any P1 or P2")
     parser.set_defaults(gate=None)
     parser.add_argument("--trigger", choices=TRIGGERS, default="cli")
+    parser.add_argument(
+        "--branch",
+        dest="branch_label",
+        default=None,
+        help="branch name to record for this run (default: the checked-out branch, else --head)",
+    )
     parser.add_argument("--lock-timeout", dest="lock_timeout", type=float, default=DEFAULT_LOCK_TIMEOUT)
     parser.add_argument("--trust-key-file", dest="trust_key_file", default=None)
     parser.add_argument("--dry-run", dest="dry_run", action="store_true")
@@ -126,7 +133,7 @@ def _dry_run(args: argparse.Namespace, info: RepoInfo, base: BaseRef, key_path: 
         result = {
             "dry_run": True,
             "repo": info.slug,
-            "branch": collected.branch,
+            "branch": args.branch_label or collected.branch,
             "base_ref": base.ref,
             "head_sha": collected.head_sha,
             "changed_files": list(collected.changed_files),
@@ -143,6 +150,14 @@ def _dry_run(args: argparse.Namespace, info: RepoInfo, base: BaseRef, key_path: 
     return 0
 
 
+def check_branch_label(root: Path, label: str) -> str:
+    """Refuse a ``--branch`` label that is not a valid local branch name."""
+    valid = run_git(root, ["check-ref-format", f"refs/heads/{label}"], allow_failure=True)
+    if label.startswith("-") or valid is None:
+        raise ConfigError(f"--branch {label!r} is not a valid branch name")
+    return label
+
+
 def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: list[str | None]) -> int:
     from ..cli import ModelConfiguration, run_review
 
@@ -154,6 +169,8 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
         raise ConfigError("--lock-timeout must not be negative")
 
     info = resolve_repo(Path(args.repo) if args.repo else Path.cwd())
+    if args.branch_label is not None:
+        check_branch_label(info.root, args.branch_label)
     state = reject_inside_work_tree(state_dir(env), info.root, "state directory")
     key_path = reject_inside_work_tree(
         Path(args.trust_key_file) if args.trust_key_file else default_trust_key_file(env), info.root, "trust key file"
@@ -207,7 +224,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
                 staged = _stage(args, info, base, local, Path(tmp), key)
                 collected = staged.collected
                 record.update(
-                    branch=collected.branch,
+                    branch=args.branch_label or collected.branch,
                     head_sha=collected.head_sha,
                     tree_sha=collected.tree_sha,
                     trusted_revision=collected.trusted_revision,

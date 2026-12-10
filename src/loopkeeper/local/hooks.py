@@ -413,6 +413,19 @@ def _why_not_passing(records: Sequence[Mapping[str, object]], head_sha: str, tre
     return "the review recorded no run; see the local-review message above"
 
 
+def push_branch(push: PushRef) -> str | None:
+    """The branch name a push updates, for the run record: the local branch, else the remote one.
+
+    A name starting with "-" (git allows ``refs/heads/-x``) is not passed on, since
+    it would read as an option; the run then keeps its default label.
+    """
+    for ref in (push.local_ref, push.remote_ref):
+        name = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ""
+        if name and not name.startswith("-"):
+            return name
+    return None
+
+
 def _default_review(argv: Sequence[str]) -> int:
     from ..cli import main
 
@@ -433,6 +446,7 @@ def _gate_ref(
     *,
     allow_p2: bool,
     review: ReviewRunner,
+    branch: str | None = None,
 ) -> bool:
     short = commit[:7]
     on_remote = already_on_remote(root, commit, exempt)
@@ -473,6 +487,7 @@ def _gate_ref(
             "--trigger",
             "hook",
             gate,
+            *(["--branch", branch] if branch else []),
         ]
     )
     records = list_runs(state, repo_id)
@@ -558,7 +573,15 @@ def run_pre_push(
             _say(f"{push.local_ref} ({push.local_sha[:7]}) does not point to a commit", error=True)
             return 1
         if not _gate_ref(
-            info.root, state, info.repo_id, commit, candidates, exempt, allow_p2=allow_p2, review=review
+            info.root,
+            state,
+            info.repo_id,
+            commit,
+            candidates,
+            exempt,
+            allow_p2=allow_p2,
+            review=review,
+            branch=push_branch(push),
         ):
             return 1
     return 0
