@@ -122,6 +122,8 @@ def _stage(args: argparse.Namespace, info: RepoInfo, base: BaseRef, local: Local
 
 
 def _dry_run(args: argparse.Namespace, info: RepoInfo, base: BaseRef, key_path: Path, local: LocalSettings) -> int:
+    from ..cli import review_prompt_coverage
+
     key = load_trust_key(key_path, create=False, repair_mode=False)
     with tempfile.TemporaryDirectory(prefix="loopkeeper-local-dry-") as tmp:
         staged = _stage(args, info, base, local, Path(tmp), key)
@@ -130,6 +132,7 @@ def _dry_run(args: argparse.Namespace, info: RepoInfo, base: BaseRef, key_path: 
             assert isinstance(trust, dict)
             AttestationVerifier().verify(trust["verification"]["record"], staged.manifest, key.path)
         collected = staged.collected
+        coverage = review_prompt_coverage(staged.manifest, staged.trusted_root, staged.untrusted_root)
         result = {
             "dry_run": True,
             "repo": info.slug,
@@ -139,7 +142,7 @@ def _dry_run(args: argparse.Namespace, info: RepoInfo, base: BaseRef, key_path: 
             "changed_files": list(collected.changed_files),
             "untracked_files": list(collected.untracked_files),
             "diff_bytes": len(collected.diff.encode("utf-8")),
-            "diff_truncated": collected.diff_truncated or staged.prompt_truncated,
+            "diff_truncated": collected.diff_truncated or bool(coverage.cut(trusted=False)),
             "context_files": list(staged.context_files),
             "key_file": str(key_path),
             "key_status": "present" if key is not None else "would-create",
@@ -229,7 +232,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
                     tree_sha=collected.tree_sha,
                     trusted_revision=collected.trusted_revision,
                     changed_files=list(collected.changed_files),
-                    diff_truncated=collected.diff_truncated or staged.prompt_truncated,
+                    diff_truncated=collected.diff_truncated,
                 )
                 run_review(
                     manifest_path=staged.manifest_path,
@@ -241,6 +244,10 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
                     # A failure from here on may have hidden a reply that found
                     # problems, so it is not recorded as a plain "error".
                     on_reply=lambda: record.update(status=STATUS_ERROR_AFTER_REPLY),
+                    # The renderer says what it cut; a cut input means the review saw only part of it.
+                    on_prompt=lambda coverage: record.update(
+                        diff_truncated=bool(record["diff_truncated"]) or bool(coverage.cut(trusted=False))
+                    ),
                 )
             review_md = (run_dir / "review.md").read_text(encoding="utf-8")
             trailer = json.loads((run_dir / "trailer.json").read_text(encoding="utf-8"))

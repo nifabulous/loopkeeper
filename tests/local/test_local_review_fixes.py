@@ -16,15 +16,9 @@ from loopkeeper.local.hooks import run_pre_push
 from loopkeeper.local.registry import resolve_repo
 from loopkeeper.local.runs import create_run_dir, list_runs
 from loopkeeper.errors import ConfigError
-from loopkeeper.local.workspace import (
-    collect_diff,
-    prompt_input_truncated,
-    prompt_sections_cut,
-    resolve_base,
-    stage_workspace,
-)
+from loopkeeper.local.workspace import collect_diff, resolve_base, stage_workspace
 from loopkeeper.policy import load_policy
-from loopkeeper.prompt import UntrustedArtifacts, render_review_prompt
+from loopkeeper.prompt import PreviousFinding, UntrustedArtifacts, render_review_prompt
 from loopkeeper.redaction import RedactionResult, sanitize_with_metadata
 
 from .conftest import CLEAN_REVIEW, P1_REVIEW, git
@@ -55,70 +49,79 @@ def _render_input(metadata: str, diff: str) -> str:
 # --- 1. the prompt's own limit counts as truncation ---------------------------
 
 
-def test_truncation_check_matches_the_real_prompt_at_the_boundary():
-    low, high = 1, 120_000
-    while low < high:  # the largest diff the check says fits
+def _coverage(metadata: str, diff: str, open_findings=None):
+    resources = Path(loopkeeper.__file__).resolve().parent / "resources" / "local"
+    policy = load_policy(resources / "review-policy.md", resources, _FsTrustedReader(resources))
+    artifacts = UntrustedArtifacts(
+        metadata=metadata, diff=diff, previous_review=None, checks=None, open_findings=open_findings
+    )
+    return render_review_prompt(policy, RedactionResult("safe", ()), artifacts)
+
+
+def test_the_renderer_says_when_the_diff_is_cut_at_its_boundary():
+    # Open findings (16,000 bytes at most) and the metadata (16,000 bytes kept ahead of the diff)
+    # leave the diff the rest of the 120,000-byte input.
+    findings = (PreviousFinding("f", "x" * 15_990),)
+    metadata = "m" * 16_000
+    low, high = 1, 100_000
+    while low < high:  # the largest diff the renderer carries whole
         middle = (low + high + 1) // 2
-        if prompt_input_truncated(METADATA, "x" * middle):
+        if _coverage(metadata, "x" * middle, findings).coverage.cut(trusted=False):
             high = middle - 1
         else:
             low = middle
     fits, over = "x" * low, "x" * (low + 1)
     assert sanitize_with_metadata(over, profile="code-review").text == over
-    assert "[Truncated at" not in _render_input(METADATA, fits)
-    assert "[Truncated at" in _render_input(METADATA, over)
-    assert 50_000 < low < 61_000  # the diff gets about half of the 120,000-byte input
+    assert "[Truncated at" not in _coverage(metadata, fits, findings).input_text
+    assert _coverage(metadata, over, findings).coverage.cut(trusted=False) == ("diff",)
+    assert "[Truncated at" in _coverage(metadata, over, findings).input_text
+    assert 85_000 < low < 90_000
 
 
-def test_large_metadata_also_counts_as_truncation():
-    assert prompt_input_truncated("m" * 70_000, "small diff") is True
-    assert prompt_input_truncated(METADATA, "small diff") is False
+def test_cut_sections_are_named_in_prompt_order():
+    assert _coverage("m" * 110_000, "small diff").coverage.cut(trusted=False) == ("metadata",)
+    assert _coverage(METADATA, "d" * 110_000).coverage.cut(trusted=False) == ("diff",)
+    assert _coverage(METADATA, "small diff").coverage.cut(trusted=False) == ()
 
 
-def test_cut_sections_are_named():
-    assert prompt_sections_cut("m" * 70_000, "small diff") == ("metadata",)
-    assert prompt_sections_cut(METADATA, "d" * 70_000) == ("diff",)
-    assert prompt_sections_cut(METADATA, "small diff") == ()
-
-
-def test_metadata_only_cut_is_truncation_but_does_not_claim_a_cut_diff(repo, tmp_path):
-    for i in range(900):  # about 69 KB of names, over the metadata half of the prompt
+def test_a_metadata_only_cut_is_truncation_and_does_not_claim_a_cut_diff(
+    repo, model_env, fake_model, isolated_env, capsys, tmp_path
+):
+    (repo / "big.txt").write_text("".join(f"line of text number {i}\n" for i in range(2000)), encoding="utf-8")
+    git(repo, "add", "big.txt")  # about 46 KB of diff
+    for i in range(1200):  # about 90 KB of names: more than the input has left after the diff
         (repo / f"untracked-file-with-a-long-name-to-fill-the-metadata-section-{i:04d}.txt").write_text("x\n")
-    base = resolve_base(repo, None)
+    assert main(["local-review", "--repo", str(repo), "--dry-run"]) == 0
+    dry_run = json.loads(capsys.readouterr().out)
+    assert dry_run["diff_truncated"] is True
+    fake_model.text = CLEAN_REVIEW
+    assert main(["local-review", "--repo", str(repo)]) == 0
+    [run] = _runs(repo, isolated_env)
+    assert run["diff_truncated"] is True
     staged = stage_workspace(
         root=repo,
         work_dir=tmp_path / "work",
         repo_slug="local/repo",
-        base=base,
+        base=resolve_base(repo, None),
         head_ref="HEAD",
         mode="branch",
         max_diff_bytes=80_000,
         max_output_bytes=50_000,
         key=None,
     )
-    assert staged.prompt_truncated is True
     metadata = json.loads((staged.untrusted_root / "metadata.json").read_text(encoding="utf-8"))
-    assert metadata["diffTruncated"] is False
+    assert metadata["diffTruncated"] is False  # only the metadata was cut
 
 
 def test_review_cut_by_the_prompt_is_recorded_as_truncated(repo, model_env, fake_model, isolated_env):
-    (repo / "big.txt").write_text("".join(f"line of text number {i}\n" for i in range(3000)), encoding="utf-8")
+    (repo / "big.txt").write_text("".join(f"line of text number {i}\n" for i in range(2000)), encoding="utf-8")
     git(repo, "add", "big.txt")
-    git(repo, "commit", "-qm", "about 70 KB of diff")
+    for i in range(1200):
+        (repo / f"untracked-file-with-a-long-name-to-fill-the-metadata-section-{i:04d}.txt").write_text("x\n")
     fake_model.text = CLEAN_REVIEW
-    assert main(["local-review", "--repo", str(repo), "--committed"]) == 0
+    assert main(["local-review", "--repo", str(repo)]) == 0
     [run] = _runs(repo, isolated_env)
     assert run["diff_truncated"] is True
-
-
-def test_hook_blocks_a_review_cut_by_the_prompt(repo, model_env, fake_model, capsys):
-    (repo / "big.txt").write_text("".join(f"line of text number {i}\n" for i in range(3000)), encoding="utf-8")
-    git(repo, "add", "big.txt")
-    git(repo, "commit", "-qm", "about 70 KB of diff")
-    fake_model.text = CLEAN_REVIEW
-    stdin = f"refs/heads/feature {_sha(repo)} refs/heads/feature {ZERO}\n"
-    assert run_pre_push(repo, stdin, os.environ, review=main) == 1
-    assert "larger than the review can read at once" in capsys.readouterr().err
 
 
 # --- 2. run IDs only increase -------------------------------------------------

@@ -58,6 +58,23 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The review prompt allocates its 120,000-byte input by priority instead of
+  equal shares, for `loopkeeper review` as well as local review: open findings
+  of earlier reviews first (required), then the diff, then the metadata (which
+  keeps up to 16,000 bytes ahead of the diff), then optional sections. A diff
+  up to 100,000 bytes is now carried whole where it was cut at about half of
+  the input before.
+- The prompt renderer returns a coverage report (`Prompt.coverage`): every
+  trusted and untrusted section, whether it was complete, cut or omitted, and
+  any open-finding ids that did not fit. `local-review` records
+  `diff_truncated` from it, and `workspace.prompt_sections_cut` is removed.
+  `local-review` no longer sets the metadata's `diffTruncated` when only the
+  prompt cut the diff; the prompt's own truncation marker says so.
+- A trusted policy section over 50,000 bytes (the loader accepts 100,000), or
+  instructions over 100,000 bytes, used to be cut silently while the run was
+  recorded as complete. `loopkeeper review`, `loopkeeper triage` and
+  `local-review` now fail with a configuration error (exit 2) before the model
+  is asked, naming the section. Policies that fit are unaffected.
 - The deterministic arbiter now waits for five consecutive rounds before
   citing `STUCK-P1` (up from three), and permits five consecutive
   unverifiable rounds before citing `UNVERIFIABLE-ROUND-CAP` on the next round.
