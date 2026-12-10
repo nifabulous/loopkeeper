@@ -389,6 +389,12 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
     return cmd_hooks(args)
 
 
+def _cmd_local_history(args: argparse.Namespace) -> int:
+    from .local.history import cmd_local_history
+
+    return cmd_local_history(args)
+
+
 def _cmd_triage(args: argparse.Namespace) -> int:
     from .artifacts import Provenance, render_artifact, write_artifacts
     from .manifest import load_manifest
@@ -717,6 +723,7 @@ def build_parser() -> argparse.ArgumentParser:
     # To make at least one of them required, we will validate in handler; argparse can't easily enforce OR.
 
     # Local review without CI, the repositories it knows about, and the pre-push hook
+    from .local.history import add_history_arguments
     from .local.hooks import add_hooks_arguments
     from .local.registry import add_repos_arguments
     from .local.review import add_local_review_arguments
@@ -727,6 +734,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_repos_arguments(repos_p)
     hooks_p = subparsers.add_parser("hooks", help="install the pre-push hook, or run its gate")
     add_hooks_arguments(hooks_p)
+    local_history_p = subparsers.add_parser("local-history", help="build the arbiter history from local runs")
+    add_history_arguments(local_history_p)
 
     return parser
 
@@ -739,6 +748,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "local-review": _cmd_local_review,
     "repos": _cmd_repos,
     "hooks": _cmd_hooks,
+    "local-history": _cmd_local_history,
 }
 
 
