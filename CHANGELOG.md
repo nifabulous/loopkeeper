@@ -55,7 +55,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A finding the model leaves out is still an accounting gap and the decision is
   `NEEDS-HUMAN`. Open findings are required input: if they do not fit (16,000
   bytes), or any run record of the repository is corrupt, the review stops before the
-  model is asked and is recorded as an error, not as a round. Drafts (`branch`
+  model is asked and is recorded as an error, not as a round. Rounds the history
+  schema rejects for good (a finding listed as `RESOLVED` twice) give no memory: the
+  branch stays reviewable, though `local-history` still exits 2. Drafts (`branch`
   and `staged` modes) get no memory. The first review of a change sends the
   same prompt as before.
 - `local-review --dry-run` reports `open_findings` and refuses what a real run

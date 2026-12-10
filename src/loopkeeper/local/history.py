@@ -375,7 +375,7 @@ def run_round(
     return {"kind": "valid", "comment": comment, "trailer": trailer_dict(validation.trailer)}
 
 
-def _rounds(
+def build_rounds(
     state: Path,
     repo_id: str,
     kept: Sequence[Mapping[str, object]],
@@ -455,7 +455,7 @@ def build_local_history(
             "pr": pr_number,
             "current_head_sha": anchor["head_sha"],
             "current_diff_files": [name for name in changed if _is_sanitized_diff_file(name)],
-            "rounds": _rounds(state, repo_id, kept, sequence),
+            "rounds": build_rounds(state, repo_id, kept, sequence),
         }
         validate_history(history, _run_json(state, repo_id, str(anchor["run_id"])))
     return LocalHistory(

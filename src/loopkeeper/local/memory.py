@@ -16,10 +16,11 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from ..arbiter import replay_findings
+from ..errors import ConfigError
 from ..prompt import PreviousFinding
 from ..schema import _is_sanitized_diff_file, parse_history
 from ..untrusted import defang
-from .history import _rounds, branch_runs, select_history, validate_history
+from .history import branch_runs, build_rounds, select_history, validate_history
 from .runs import list_run_entries, runs_root
 
 # The model's own words (a verification note) are bounded so one finding stays one short line:
@@ -72,7 +73,8 @@ def open_findings_for(
 
     *head_sha*, *base_ref*, *trusted_revision* and *changed_files* describe the review
     about to run. A corrupt run record of the repository (the runs of every branch are read) raises
-    ``ConfigError`` naming its ``run.json``, as it does for ``local-history``.
+    ``ConfigError`` naming its ``run.json``, as it does for ``local-history``. Rounds the history
+    schema rejects give no findings: the branch stays reviewable, though it cannot be arbitrated.
     """
     runs = branch_runs(state, repo_id, list_run_entries(state, repo_id), branch)
     pending: dict[str, object] = {
@@ -86,7 +88,7 @@ def open_findings_for(
     if not earlier:
         return ()
     sequence = {str(record["run_id"]): index + 1 for index, record in enumerate(runs)}
-    rounds = _rounds(state, repo_id, earlier, sequence, another_follows=True)
+    rounds = build_rounds(state, repo_id, earlier, sequence, another_follows=True)
     history = {
         "schema": 1,
         "repo": repo_slug,
@@ -96,7 +98,12 @@ def open_findings_for(
         "rounds": rounds,
     }
     newest_run = runs_root(state, repo_id) / str(earlier[-1]["run_id"]) / "run.json"
-    validate_history(history, newest_run)
+    try:
+        validate_history(history, newest_run)
+    except ConfigError:
+        # The schema rejects these rounds for good (for example a finding listed as RESOLVED twice), so
+        # no review of this branch can be arbitrated; refusing to review would only lock the branch out.
+        return ()
     replay = replay_findings(parse_history(json.loads(json.dumps(history))))
     tracked = sorted(replay["open_findings"], key=lambda t: (t.first_round, t.id))
     lines: list[PreviousFinding] = []

@@ -314,3 +314,19 @@ def test_open_findings_too_big_for_a_review_stop_staging_with_a_clear_error(repo
             key=None,
             open_findings=lambda collected: findings,
         )
+
+
+def test_a_history_the_schema_rejects_does_not_lock_the_branch_out_of_review(repo, model_env, fake_model, capsys):
+    # A model that lists an already RESOLVED finding as RESOLVED again leaves a history the schema
+    # rejects for good. Arbitration of it is impossible (exit 2), but the branch must stay reviewable.
+    _review(repo, fake_model, P2_REVIEW)
+    _commit(repo)
+    _review(repo, fake_model, RESOLVED_P2)
+    _commit(repo, "print('v4')\n")
+    _review(repo, fake_model, RESOLVED_P2)  # the slip
+    _commit(repo, "print('v5')\n")
+    _review(repo, fake_model, CLEAN_REVIEW)  # still runs, with no memory to send
+    assert len(fake_model.calls) == 4 and _sent(fake_model) == []
+    capsys.readouterr()
+    assert main(["local-history", "--repo", str(repo)]) == 2
+    assert "repeated RESOLVED" in capsys.readouterr().err
