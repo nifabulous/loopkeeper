@@ -168,7 +168,7 @@ def test_plain_output_for_skipped_later_reviews(repo, model_env, fake_model, cap
 
 def test_plain_output_for_no_reviews(repo, capsys):
     assert main(["local-arbitrate", "--repo", str(repo)]) == 0
-    assert "no decision: no committed reviews in the current segment (reason: no-reviews)" in capsys.readouterr().out
+    assert "no decision: no reviews of commits in this change (reason: no-reviews)" in capsys.readouterr().out
 
 
 def test_plain_output_names_the_decided_commit_and_base(repo, model_env, fake_model, capsys):

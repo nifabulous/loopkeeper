@@ -26,7 +26,7 @@ from .git import run_git
 from .paths import check_regular_file, reject_inside_work_tree, state_dir
 from .registry import resolve_repo
 from .review import check_branch_label
-from .runs import MODES, list_run_entries, runs_root
+from .runs import MODES, RUN_ID_RE, list_run_entries, runs_root
 from .workspace import check_revision
 
 LOCAL_AUTHOR = "loopkeeper-local"
@@ -41,15 +41,20 @@ NO_DECISION_REASONS = (
     "base-unavailable",
 )
 
-_RUN_ID_RE = re.compile(r"^\d{8}T\d{6}(?:\d{6})?Z-[0-9a-f]{8}$")
-_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+# Matched with ``fullmatch``: ``$`` would also accept a trailing newline.
+_SHA_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 _MAX_COMMIT_LIST_BYTES = 16_000_000
 
 
 @dataclass(frozen=True)
 class Segment:
-    """Which reviews the history uses and why runs were left out (spec 5.9b)."""
+    """Which reviews the history uses and why runs were left out (spec 5.9b).
+
+    ``start_run_id`` and ``start_head_sha`` name the oldest kept review (``None`` when
+    none were kept); ``excluded_runs`` counts reviews left out as rewritten away or
+    part of the base.
+    """
 
     start_run_id: str | None
     start_head_sha: str | None
@@ -114,7 +119,7 @@ def checked_runs(entries: Sequence[tuple[Path, Mapping[str, object]]]) -> list[M
     for run_dir, record in entries:
         path = run_dir / "run.json"
         run_id = record.get("run_id")
-        if not isinstance(run_id, str) or not _RUN_ID_RE.match(run_id):
+        if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
             raise ConfigError(f"run record is corrupt (bad run_id {run_id!r}): {path}")
         if run_id != run_dir.name:
             raise ConfigError(f"run record is corrupt (run_id {run_id} does not match its directory): {path}")
@@ -139,7 +144,7 @@ def _check_review_run(state: Path, repo_id: str, record: Mapping[str, object]) -
     path = _run_json(state, repo_id, str(record["run_id"]))
     problems = []
     for key in ("head_sha", "trusted_revision"):
-        if not isinstance(record.get(key), str) or not _SHA_RE.match(str(record.get(key))):
+        if not isinstance(record.get(key), str) or not _SHA_RE.fullmatch(str(record.get(key))):
             problems.append(key)
     if not isinstance(record.get("base_ref"), str) or not record.get("base_ref"):
         problems.append("base_ref")
@@ -478,7 +483,7 @@ def arbitrate(local: LocalHistory) -> dict[str, object] | None:
 
 
 NO_DECISION_TEXT = {
-    "no-reviews": "no committed reviews in the current segment",
+    "no-reviews": "no reviews of commits in this change",
     "older-commit-reviewed-last": "the newest review is of an older commit than one reviewed before it; review the branch tip again",
     "reviewed-commit-outside-segment": "a commit merged into this branch was reviewed outside the current history; review the branch tip again",
     "base-moved": "the base branch has moved under this commit since the last review (merged in, or a reused branch name); review again",

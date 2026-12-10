@@ -387,6 +387,18 @@ def test_run_id_that_could_escape_the_store_is_refused(repo, model_env, fake_mod
     assert "bad run_id" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("field", ["head_sha", "trusted_revision", "run_id"])
+def test_an_id_with_a_trailing_newline_is_a_corrupt_record(repo, model_env, fake_model, isolated_env, capsys, field):
+    # `$` also matches before a trailing newline; such a SHA would never be found in
+    # `git rev-list`, so the review would be left out silently instead of refused.
+    _review(repo, fake_model, P1_REVIEW)
+    record = json.loads((_run_dir(repo, isolated_env) / "run.json").read_text(encoding="utf-8"))
+    _edit_record(repo, isolated_env, **{field: record[field] + "\n"})
+    assert main(["local-history", "--repo", str(repo)]) == 2
+    err = capsys.readouterr().err
+    assert "run record is corrupt" in err and field in err
+
+
 def test_copied_run_directory_is_refused(repo, model_env, fake_model, isolated_env, capsys):
     import shutil
 
