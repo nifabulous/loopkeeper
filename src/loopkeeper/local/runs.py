@@ -117,20 +117,25 @@ def read_run_record(path: Path) -> dict[str, object]:
     return data
 
 
-def list_runs(state: Path, repo_id: str) -> list[dict[str, object]]:
-    """All completed runs, oldest first. Takes no lock; skips incomplete runs."""
+def list_run_entries(state: Path, repo_id: str) -> list[tuple[Path, dict[str, object]]]:
+    """Each completed run's directory and record, oldest first. Takes no lock; skips incomplete runs."""
     root = runs_root(state, repo_id)
     if not root.is_dir():
         return []
-    records: list[dict[str, object]] = []
+    entries: list[tuple[Path, dict[str, object]]] = []
     for child in sorted(root.iterdir()):
         if child.is_symlink() or not child.is_dir():
             continue
         record_path = child / "run.json"
         if not record_path.exists() and not record_path.is_symlink():
             continue
-        records.append(read_run_record(record_path))
-    return records
+        entries.append((child, read_run_record(record_path)))
+    return entries
+
+
+def list_runs(state: Path, repo_id: str) -> list[dict[str, object]]:
+    """All completed runs, oldest first. Takes no lock; skips incomplete runs."""
+    return [record for _, record in list_run_entries(state, repo_id)]
 
 
 def redact_error(message: object, secret_values: Iterable[str | None]) -> str:
