@@ -45,11 +45,27 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reviewed before it, when a commit merged in from another line was reviewed
   outside the newest review's history, or when the base has moved under the
   commit or can no longer be resolved. Every decision names the commit it was
-  made for and the base and merge base it used. Known limit: local reviews do
-  not yet pass the previous review to the model, so the model cannot mark a
-  finding resolved. Once a review reports a finding, a later review that no
-  longer reports it is an accounting gap and the decision is `NEEDS-HUMAN`; a
-  branch whose reviews never reported a finding can still reach `MERGE-CLEAN`.
+  made for and the base and merge base it used.
+- Review memory: a committed `local-review` sends the model the findings
+  earlier reviews of the change left open (id, severity, file, category and,
+  when the model gave one, a short note) in an untrusted `open-findings` block,
+  so the model can report each as `OPEN` or `RESOLVED` with evidence. The set
+  is the one `local-arbitrate` holds open: reviews of other branches, of
+  rewritten-away commits and of commits already in the base are not included.
+  A finding the model leaves out is still an accounting gap and the decision is
+  `NEEDS-HUMAN`. Open findings are required input: if they do not fit (16,000
+  bytes), or any run record of the repository is corrupt, the review stops before the
+  model is asked and is recorded as an error, not as a round. Rounds the history
+  schema rejects for good (a finding listed as `RESOLVED` twice) give no memory: the
+  branch stays reviewable, though `local-history` still exits 2. Drafts (`branch`
+  and `staged` modes) get no memory. The first review of a change sends the
+  same prompt as before.
+- `local-review --dry-run` reports `open_findings` and refuses what a real run
+  would refuse.
+- A manifest's `untrusted.open_findings` file may hold nothing but compact finding
+  records, one ASCII JSON object per line (`id`, `sev`, `file`, `cat` and an optional
+  `note` of at most 300 bytes, within the trailer's own length limits); any other line is
+  a configuration error, so the block cannot carry anything but findings.
 - `local-review --branch NAME` records the branch a run belongs to; the
   pre-push hook passes the pushed branch, so hook reviews appear in its
   history.
@@ -58,6 +74,23 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The review prompt allocates its 120,000-byte input by priority instead of
+  equal shares, for `loopkeeper review` as well as local review: open findings
+  of earlier reviews first (required), then the diff, then the metadata (which
+  keeps up to 16,000 bytes ahead of the diff), then optional sections. A diff
+  up to 100,000 bytes is now carried whole where it was cut at about half of
+  the input before.
+- The prompt renderer returns a coverage report (`Prompt.coverage`): every
+  trusted and untrusted section, whether it was complete, cut or omitted, and
+  any open-finding ids that did not fit. `local-review` records
+  `diff_truncated` from it, and `workspace.prompt_sections_cut` is removed.
+  `local-review` no longer sets the metadata's `diffTruncated` when only the
+  prompt cut the diff; the prompt's own truncation marker says so.
+- A trusted policy section over 50,000 bytes (the loader accepts 100,000), or
+  instructions over 100,000 bytes, used to be cut silently while the run was
+  recorded as complete. `loopkeeper review`, `loopkeeper triage` and
+  `local-review` now fail with a configuration error (exit 2) before the model
+  is asked, naming the section. Policies that fit are unaffected.
 - The deterministic arbiter now waits for five consecutive rounds before
   citing `STUCK-P1` (up from three), and permits five consecutive
   unverifiable rounds before citing `UNVERIFIABLE-ROUND-CAP` on the next round.

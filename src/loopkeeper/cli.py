@@ -27,7 +27,9 @@ from .errors import ConfigError, ManifestError, SecurityError, TrustError
 from .exit_codes import EXIT_CONFIG, EXIT_TRANSPORT, EXIT_TRUST
 
 if TYPE_CHECKING:
+    from .artifacts import Provenance
     from .model_binding import Settings
+    from .prompt import PreviousFinding, Prompt, PromptCoverage
 
 # TransportError may be imported from errors or transport; both alias the same
 try:
@@ -187,33 +189,50 @@ class ModelConfiguration:
 # Command handlers
 # ---------------------------------------------------------------------------
 
-def run_review(
-    *,
-    manifest_path: Path,
-    trusted_root: Path,
-    untrusted_root: Path,
-    output_dir: Path,
-    key_file: Path | None,
-    model_config: ModelConfiguration | None = None,
-    on_reply: Callable[[], None] | None = None,
-) -> int:
-    """Run one review and write ``review.md`` and ``trailer.json`` to *output_dir*.
+@dataclass(frozen=True)
+class _PreparedReview:
+    prompt: "Prompt"
+    provenance: "Provenance"
+    trust_mode: str
 
-    *on_reply*, if given, is called as soon as the model's reply has arrived, so a
-    caller can tell a failure after the reply from one before it.
 
-    ``key_file`` is required for caller-attested manifests. With
-    ``model_config`` None the model binding comes from the process
-    environment, exactly as ``loopkeeper review`` always has.
+def _read_open_findings(untrusted_root: Path, untrusted_cfg: object) -> "tuple[PreviousFinding, ...] | None":
+    """The open findings of earlier reviews a manifest declares, one JSON object per line, or None.
+
+    Only a local review declares them (``untrusted.open_findings``). A declared file
+    that cannot be read, or has a line that is not a compact finding record
+    (``prompt.previous_finding_from_line``), is a configuration error: the review must not
+    run without the findings it was asked to account for, and nothing but findings may
+    enter the block.
     """
-    # Lazy imports to avoid loading for --version
-    from .artifacts import Provenance, render_artifact, write_artifacts
+    from .prompt import previous_finding_from_line
+
+    rel = untrusted_cfg.get("open_findings") if isinstance(untrusted_cfg, dict) else None
+    if rel is None:
+        return None
+    if not isinstance(rel, str) or not rel:
+        raise ConfigError("untrusted.open_findings must be a file name")
+    text = _read_untrusted_file(untrusted_root, rel, 1_000_000)
+    if text is None:
+        raise ConfigError(f"open findings file is unreadable: {rel}")
+    findings: list[PreviousFinding] = []
+    for line in text.split("\n"):  # not splitlines(): U+2028 and U+0085 are not line ends here
+        if not line.strip():
+            continue
+        try:
+            findings.append(previous_finding_from_line(line))
+        except ValueError as exc:
+            raise ConfigError(f"open findings file {rel}: {exc}") from None
+    return tuple(findings) or None
+
+
+def _prepare_review(
+    manifest_path: Path, trusted_root: Path, untrusted_root: Path, key_file: Path | None
+) -> _PreparedReview:
+    """Load the manifest, verify it, and render the review prompt (no model call)."""
+    from .artifacts import Provenance
     from .manifest import load_manifest
     from .attestation import AttestationVerifier
-    from .transport import ModelRequest, TransportConfig, request_model
-    from .schema import parse_trailer
-    from .prompt import render_review_prompt, UntrustedArtifacts
-    from .redaction import RedactionResult, sanitize_with_metadata
 
     # Load manifest (may raise ManifestError/TrustError)
     manifest = load_manifest(manifest_path, trusted_root, untrusted_root)
@@ -240,6 +259,15 @@ def run_review(
         verifier = AttestationVerifier()
         verifier.verify(record, manifest, key_file)  # type: ignore[arg-type]
 
+    prompt = _render_manifest_prompt(manifest, trusted_root, untrusted_root)
+    return _PreparedReview(prompt=prompt, provenance=provenance, trust_mode=trust_mode)
+
+
+def _render_manifest_prompt(manifest: dict, trusted_root: Path, untrusted_root: Path) -> "Prompt":
+    """Render the review prompt for a manifest whose trust was already settled (no model call)."""
+    from .prompt import UntrustedArtifacts, render_review_prompt
+    from .redaction import RedactionResult, sanitize_with_metadata
+
     policy = _load_trusted_policy(manifest, trusted_root)
 
     # Load untrusted artifacts (fallback to placeholders if missing)
@@ -255,6 +283,7 @@ def run_review(
             diff_text = _read_untrusted_file(untrusted_root, diff_rel, 100000)
     if metadata_text is None or diff_text is None:
         raise ConfigError("review manifest references unreadable untrusted artifacts")
+    open_findings = _read_open_findings(untrusted_root, untrusted_cfg)
 
     metadata_result = sanitize_with_metadata(metadata_text, profile="code-review")
     diff_result = sanitize_with_metadata(diff_text, profile="code-review")
@@ -270,8 +299,58 @@ def run_review(
         diff=diff_text,
         previous_review=None,
         checks=None,
+        open_findings=open_findings,
     )
-    prompt = render_review_prompt(policy, redaction, artifacts_untrusted)
+    return render_review_prompt(policy, redaction, artifacts_untrusted)
+
+
+def review_prompt_coverage(manifest: dict, trusted_root: Path, untrusted_root: Path) -> "PromptCoverage":
+    """The coverage report a review of *manifest* would produce, without asking the model.
+
+    The caller has already settled the manifest's trust (``local-review --dry-run``
+    verifies its own signature). Refuses what ``run_review`` would refuse (a cut trusted
+    policy, open findings that do not fit), so a dry run reports what a real run does.
+    """
+    prompt = _render_manifest_prompt(manifest, trusted_root, untrusted_root)
+    prompt.coverage.require_complete_inputs()
+    return prompt.coverage
+
+
+def run_review(
+    *,
+    manifest_path: Path,
+    trusted_root: Path,
+    untrusted_root: Path,
+    output_dir: Path,
+    key_file: Path | None,
+    model_config: ModelConfiguration | None = None,
+    on_reply: Callable[[], None] | None = None,
+    on_prompt: Callable[[PromptCoverage], None] | None = None,
+) -> int:
+    """Run one review and write ``review.md`` and ``trailer.json`` to *output_dir*.
+
+    *on_reply*, if given, is called as soon as the model's reply has arrived, so a
+    caller can tell a failure after the reply from one before it. *on_prompt*, if
+    given, is called with the prompt's coverage report once the prompt is rendered
+    and before the model is asked, so a caller learns which sections were cut. A
+    review whose trusted policy or required open findings were cut is refused
+    before then (``ConfigError``).
+
+    ``key_file`` is required for caller-attested manifests. With
+    ``model_config`` None the model binding comes from the process
+    environment, exactly as ``loopkeeper review`` always has.
+    """
+    from .artifacts import render_artifact, write_artifacts
+    from .transport import ModelRequest, TransportConfig, request_model
+    from .schema import parse_trailer
+
+    prepared = _prepare_review(manifest_path, trusted_root, untrusted_root, key_file)
+    prompt = prepared.prompt
+    provenance = prepared.provenance
+    trust_mode = prepared.trust_mode
+    prompt.coverage.require_complete_inputs()
+    if on_prompt is not None:
+        on_prompt(prompt.coverage)
 
     if model_config is None:
         model, settings, api_key = _require_model_configuration("review")
@@ -454,11 +533,13 @@ def _cmd_triage(args: argparse.Namespace) -> int:
     if metadata_text is None:
         raise ConfigError("triage metadata is unreadable")
     metadata_result = sanitize_with_metadata(metadata_text, profile="code-review")
-    instructions = render_review_prompt(
+    triage_prompt = render_review_prompt(
         policy,
         RedactionResult("safe", metadata_result.placeholders),
         UntrustedArtifacts("", "", None, None),
-    ).instructions
+    )
+    triage_prompt.coverage.require_complete_inputs()
+    instructions = triage_prompt.instructions
     metadata_text = metadata_result.text
     input_text = wrap_untrusted_bounded("issue", metadata_text, min(settings.max_input_bytes, 100000))
 
