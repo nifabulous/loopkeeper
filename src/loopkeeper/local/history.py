@@ -178,11 +178,14 @@ def branch_runs(
     runs = [
         record
         for record in checked_runs(entries)
-        if record.get("mode") == "committed" and record.get("branch") == branch and record.get("status") != "error"
+        if record.get("mode") == "committed" and record.get("branch") == branch
     ]
+    # Read every run of the branch as a record before leaving any out: a run recorded
+    # with a branch had finished staging, so its commit fields are set even when it
+    # then failed, and a corrupt one must not pass as an absent failure.
     for record in runs:
         _check_review_run(state, repo_id, record)
-    return runs
+    return [record for record in runs if record.get("status") != "error"]
 
 
 def _is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:

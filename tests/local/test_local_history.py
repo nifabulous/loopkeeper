@@ -126,6 +126,24 @@ def test_drafts_errors_and_other_branches_are_not_rounds(repo, model_env, fake_m
     assert result["history"] is None and result["no_decision_reason"] == "no-reviews"
 
 
+@pytest.mark.parametrize(
+    "changes, field",
+    [({"head_sha": "not-a-sha"}, "head_sha"), ({"finished_at": None}, "finished_at"), ({"counts": "none"}, "counts")],
+)
+def test_a_corrupt_error_record_is_refused_not_ignored(
+    repo, model_env, fake_model, isolated_env, capsys, changes, field
+):
+    # A run that failed before the model answered is left out, but only once its
+    # record has been read as a well-formed record of this branch (spec 5.6c).
+    fake_model.error = TransportError("connection refused")
+    main(["local-review", "--repo", str(repo), "--committed", "--base", "main"])
+    fake_model.error = None
+    path = _edit_record(repo, isolated_env, **changes)
+    assert main(["local-history", "--repo", str(repo)]) == 2
+    err = capsys.readouterr().err
+    assert "run record is corrupt" in err and field in err and str(path) in err
+
+
 def test_invalid_committed_run_is_an_invalid_round_without_findings(repo, model_env, fake_model, capsys):
     _review(repo, fake_model, P1_REVIEW + "\ntrailing text")
     [round_] = _history(repo, capsys)["history"]["rounds"]
