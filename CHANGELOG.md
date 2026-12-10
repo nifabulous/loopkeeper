@@ -79,6 +79,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   request timeout is not part of the configuration (it can fail a request, not
   change its answer). `local-review --dry-run` reports `config_fingerprint`. An older
   Loopkeeper reads a version 2 record as corrupt, so downgrading stops its hook.
+- The pre-push hook reuses a passing review of a commit only when its recorded
+  configuration equals the one the review about to run would have: a review by
+  one model cannot authorize a push that needs another, changing a material
+  setting reviews again, and a version 1 record or an unknown configuration (no
+  model bound) never counts, so the first push after upgrading reviews each
+  branch once. Review history is not split by the configuration: version 1
+  records and reviews by other models stay in a branch's history.
 - `local-review --branch NAME` records the branch a run belongs to; the
   pre-push hook passes the pushed branch, so hook reviews appear in its
   history.

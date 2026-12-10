@@ -16,11 +16,14 @@ import hashlib
 import json
 import urllib.parse
 from collections.abc import Mapping
+from pathlib import Path
 
 from ..errors import ConfigError
 from ..model_binding import Settings
 from ..prompt import REVIEW_PROTOCOL
 from ..transport import API_STYLES, EFFORTS, resolve_api_url
+from .credentials import resolve_model_and_settings
+from .paths import config_file
 
 FINGERPRINT_PREFIX = "sha256:"
 CONFIG_FIELDS = (
@@ -120,3 +123,20 @@ def check_config_record(value: object) -> dict[str, object]:
     if fingerprint(value) != value["fingerprint"]:
         raise ValueError("config fingerprint does not match its fields")
     return value
+
+
+def current_fingerprint(env: Mapping[str, str], work_tree: Path) -> str | None:
+    """The fingerprint the next ``local-review`` here would record, or None when it cannot be told.
+
+    Resolved from the environment and the local config exactly as ``local-review`` resolves them
+    (the hook passes no flags), without reading the API key. No model bound, or a configuration
+    that does not resolve, is None: nothing then satisfies a cache check, and the review that
+    follows reports the problem in its own words.
+    """
+    try:
+        settings, model = resolve_model_and_settings({}, env, config_file(env), work_tree)
+        if model is None:
+            return None
+        return str(config_record(model, settings)["fingerprint"])
+    except (ValueError, OSError):  # ConfigError, TrustError and SecurityError are ValueErrors
+        return None

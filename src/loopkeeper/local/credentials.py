@@ -107,15 +107,10 @@ def _read_api_key_file(path: Path, work_tree: Path) -> str:
     return _check_api_key(key, f"API key file {resolved}")
 
 
-def resolve_local_settings(
-    flags: Mapping[str, object],
-    env: Mapping[str, str],
-    config_path: Path,
-    work_tree: Path,
-) -> LocalSettings:
-    """Resolve settings, model and API key. Missing model or key is ``None``."""
-    config_resolved = reject_inside_work_tree(config_path, work_tree, "local config")
-    config = load_local_config(config_resolved)
+def _layered(
+    flags: Mapping[str, object], env: Mapping[str, str], config: Mapping[str, object]
+) -> tuple[Settings, str | None]:
+    """The model and settings from flags, environment, local config and defaults, in that order of precedence."""
 
     layered: dict[str, str] = dict(LOCAL_DEFAULTS)
     for key, env_key in _ENV_FOR_CONFIG.items():
@@ -132,6 +127,30 @@ def resolve_local_settings(
     model = None
     if any(isinstance(value, str) and value.strip() for value in model_sources):
         model = resolve_model(REVIEW_SLOT, model_flag if isinstance(model_flag, str) else None, layered)
+    return settings, model
+
+
+def resolve_model_and_settings(
+    flags: Mapping[str, object],
+    env: Mapping[str, str],
+    config_path: Path,
+    work_tree: Path,
+) -> tuple[Settings, str | None]:
+    """The model and settings ``local-review`` would use, without reading any API key. Missing model is ``None``."""
+    config = load_local_config(reject_inside_work_tree(config_path, work_tree, "local config"))
+    return _layered(flags, env, config)
+
+
+def resolve_local_settings(
+    flags: Mapping[str, object],
+    env: Mapping[str, str],
+    config_path: Path,
+    work_tree: Path,
+) -> LocalSettings:
+    """Resolve settings, model and API key. Missing model or key is ``None``."""
+    config_resolved = reject_inside_work_tree(config_path, work_tree, "local config")
+    config = load_local_config(config_resolved)
+    settings, model = _layered(flags, env, config)
 
     api_key: str | None = None
     source: str | None = None
