@@ -16,11 +16,13 @@ import posixpath
 import re
 import secrets
 import stat
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..attestation import sign_caller_attestation
 from ..errors import ConfigError, TrustError
+from ..prompt import PreviousFinding
 from .git import run_git, run_git_bytes, run_git_capped, stream_git
 from .paths import ensure_private_dir
 
@@ -100,6 +102,7 @@ class StagedWorkspace:
     collected: CollectedDiff
     context_files: tuple[str, ...]
     signed: bool
+    open_finding_count: int = 0
 
 
 def check_revision(value: str, label: str) -> str:
@@ -412,14 +415,23 @@ def _create_trust_key(path: Path, *, repair_mode: bool) -> TrustKey:
 
 
 def build_manifest(
-    *, repo: str, head_sha: str, trusted_revision: str, context_files: list[str], max_output_bytes: int
+    *,
+    repo: str,
+    head_sha: str,
+    trusted_revision: str,
+    context_files: list[str],
+    max_output_bytes: int,
+    open_findings_file: str | None = None,
 ) -> dict[str, object]:
+    untrusted = {"metadata": "metadata.json", "diff": "diff.patch"}
+    if open_findings_file is not None:
+        untrusted["open_findings"] = open_findings_file
     return {
         "manifest": 1,
         "kind": "review",
         "trust": {"mode": "caller-attested", "repo": repo, "head_sha": head_sha, "trusted_revision": trusted_revision},
         "trusted": {"policy": "review-policy.md", "contract": None, "context_files": list(context_files)},
-        "untrusted": {"metadata": "metadata.json", "diff": "diff.patch"},
+        "untrusted": untrusted,
         "limits": {"max_input_bytes": MAX_INPUT_BYTES, "max_output_bytes": max_output_bytes},
     }
 
@@ -461,6 +473,7 @@ def stage_workspace(
     max_diff_bytes: int,
     max_output_bytes: int,
     key: TrustKey | None,
+    open_findings: Callable[[CollectedDiff], Sequence[PreviousFinding]] | None = None,
 ) -> StagedWorkspace:
     """Write trusted/, untrusted/ and manifest.json under *work_dir*; sign when *key* is given."""
     collected = _collect_stable(root, base, head_ref, mode, max_diff_bytes)
@@ -502,6 +515,19 @@ def stage_workspace(
         "diffTruncated": collected.diff_truncated,
         "fileListsTruncated": collected.file_lists_truncated,
     }
+    previous = tuple(open_findings(collected)) if open_findings is not None else ()
+    previous_bytes = sum(len(finding.line.encode("utf-8")) + 1 for finding in previous)
+    if previous_bytes > MAX_INPUT_BYTES:  # the manifest would refuse a bigger file with a less clear error
+        raise ConfigError(
+            f"{len(previous)} open findings from earlier reviews are {previous_bytes} bytes, more than a review"
+            f" can carry ({MAX_INPUT_BYTES}); the review did not run"
+        )
+    open_findings_file = None
+    if previous:
+        open_findings_file = "open-findings.jsonl"
+        (untrusted_root / open_findings_file).write_text(
+            "".join(finding.line + "\n" for finding in previous), encoding="utf-8"
+        )
     (untrusted_root / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     (untrusted_root / "diff.patch").write_text(collected.diff, encoding="utf-8")
 
@@ -511,6 +537,7 @@ def stage_workspace(
         trusted_revision=collected.trusted_revision,
         context_files=context_files,
         max_output_bytes=max_output_bytes,
+        open_findings_file=open_findings_file,
     )
     if key is not None:
         manifest = sign_caller_attestation(manifest, key.key_id, key.secret)
@@ -524,4 +551,5 @@ def stage_workspace(
         collected=collected,
         context_files=tuple(context_files),
         signed=key is not None,
+        open_finding_count=len(previous),
     )

@@ -33,6 +33,7 @@ from .workspace import (
     DEFAULT_MAX_DIFF_BYTES,
     MAX_DIFF_BYTES_LIMIT,
     BaseRef,
+    CollectedDiff,
     StagedWorkspace,
     load_trust_key,
     resolve_base,
@@ -107,7 +108,15 @@ def _flags(args: argparse.Namespace) -> dict[str, object]:
     }
 
 
-def _stage(args: argparse.Namespace, info: RepoInfo, base: BaseRef, local: LocalSettings, work_dir: Path, key) -> StagedWorkspace:
+def _stage(
+    args: argparse.Namespace,
+    info: RepoInfo,
+    base: BaseRef,
+    local: LocalSettings,
+    work_dir: Path,
+    key,
+    open_findings=None,
+) -> StagedWorkspace:
     return stage_workspace(
         root=info.root,
         work_dir=work_dir,
@@ -118,15 +127,44 @@ def _stage(args: argparse.Namespace, info: RepoInfo, base: BaseRef, local: Local
         max_diff_bytes=args.max_diff_bytes,
         max_output_bytes=local.settings.max_output_bytes,
         key=key,
+        open_findings=open_findings,
     )
 
 
-def _dry_run(args: argparse.Namespace, info: RepoInfo, base: BaseRef, key_path: Path, local: LocalSettings) -> int:
+def _open_findings_source(args: argparse.Namespace, info: RepoInfo, base: BaseRef, state: Path):
+    """The review-memory callback for a committed review, or None for a draft (spec step 4b).
+
+    Drafts are not rounds of the arbiter's history, so they get no memory; a committed review
+    gets the findings earlier reviews of the change left open.
+    """
+    if args.mode != "committed":
+        return None
+    from .memory import open_findings_for
+
+    def source(collected: CollectedDiff):
+        return open_findings_for(
+            info.root,
+            state,
+            info.repo_id,
+            info.slug,
+            branch=args.branch_label or collected.branch,
+            head_sha=collected.head_sha,
+            base_ref=base.ref,
+            trusted_revision=collected.trusted_revision,
+            changed_files=collected.changed_files,
+        )
+
+    return source
+
+
+def _dry_run(
+    args: argparse.Namespace, info: RepoInfo, base: BaseRef, key_path: Path, local: LocalSettings, state: Path
+) -> int:
     from ..cli import review_prompt_coverage
 
     key = load_trust_key(key_path, create=False, repair_mode=False)
     with tempfile.TemporaryDirectory(prefix="loopkeeper-local-dry-") as tmp:
-        staged = _stage(args, info, base, local, Path(tmp), key)
+        staged = _stage(args, info, base, local, Path(tmp), key, _open_findings_source(args, info, base, state))
         if key is not None:
             trust = staged.manifest["trust"]
             assert isinstance(trust, dict)
@@ -143,6 +181,7 @@ def _dry_run(args: argparse.Namespace, info: RepoInfo, base: BaseRef, key_path: 
             "untracked_files": list(collected.untracked_files),
             "diff_bytes": len(collected.diff.encode("utf-8")),
             "diff_truncated": collected.diff_truncated or bool(coverage.cut(trusted=False)),
+            "open_findings": staged.open_finding_count,
             "context_files": list(staged.context_files),
             "key_file": str(key_path),
             "key_status": "present" if key is not None else "would-create",
@@ -182,7 +221,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
     known_secrets.append(local.api_key)  # every later error, stderr included, is redacted with it
     base = resolve_base(info.root, args.base)
     if args.dry_run:
-        return _dry_run(args, info, base, key_path, local)
+        return _dry_run(args, info, base, key_path, local, state)
 
     if local.model is None:
         raise ConfigError('no model bound: pass --model, set LOOPKEEPER_MODEL, or set "model" in the local config')
@@ -224,7 +263,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
         }
         try:
             with tempfile.TemporaryDirectory(prefix="loopkeeper-local-") as tmp:
-                staged = _stage(args, info, base, local, Path(tmp), key)
+                staged = _stage(args, info, base, local, Path(tmp), key, _open_findings_source(args, info, base, state))
                 collected = staged.collected
                 record.update(
                     branch=args.branch_label or collected.branch,

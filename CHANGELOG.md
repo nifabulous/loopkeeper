@@ -45,11 +45,21 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reviewed before it, when a commit merged in from another line was reviewed
   outside the newest review's history, or when the base has moved under the
   commit or can no longer be resolved. Every decision names the commit it was
-  made for and the base and merge base it used. Known limit: local reviews do
-  not yet pass the previous review to the model, so the model cannot mark a
-  finding resolved. Once a review reports a finding, a later review that no
-  longer reports it is an accounting gap and the decision is `NEEDS-HUMAN`; a
-  branch whose reviews never reported a finding can still reach `MERGE-CLEAN`.
+  made for and the base and merge base it used.
+- Review memory: a committed `local-review` sends the model the findings
+  earlier reviews of the change left open (id, severity, file, category and,
+  when the model gave one, a short note) in an untrusted `open-findings` block,
+  so the model can report each as `OPEN` or `RESOLVED` with evidence. The set
+  is the one `local-arbitrate` holds open: reviews of other branches, of
+  rewritten-away commits and of commits already in the base are not included.
+  A finding the model leaves out is still an accounting gap and the decision is
+  `NEEDS-HUMAN`. Open findings are required input: if they do not fit (16,000
+  bytes), or any run record of the repository is corrupt, the review stops before the
+  model is asked and is recorded as an error, not as a round. Drafts (`branch`
+  and `staged` modes) get no memory. The first review of a change sends the
+  same prompt as before.
+- `local-review --dry-run` reports `open_findings` and refuses what a real run
+  would refuse.
 - `local-review --branch NAME` records the branch a run belongs to; the
   pre-push hook passes the pushed branch, so hook reviews appear in its
   history.

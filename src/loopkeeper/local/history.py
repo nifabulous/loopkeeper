@@ -375,16 +375,27 @@ def run_round(
     return {"kind": "valid", "comment": comment, "trailer": trailer_dict(validation.trailer)}
 
 
-def _rounds(state: Path, repo_id: str, kept: Sequence[Mapping[str, object]], sequence: Mapping[str, int]) -> list:
+def _rounds(
+    state: Path,
+    repo_id: str,
+    kept: Sequence[Mapping[str, object]],
+    sequence: Mapping[str, int],
+    *,
+    another_follows: bool = False,
+) -> list:
     """Rounds in run order. ``created_at`` never goes backwards, so the arbiter's
-    time sort keeps the newest run last even if the clock stepped back."""
+    time sort keeps the newest run last even if the clock stepped back.
+
+    With *another_follows* none of *kept* is the newest review: a review that has not
+    run yet will be (review memory, ``memory.py``), so a truncated review among them
+    counts as an older one."""
     rounds = []
     previous = ""
     for index, record in enumerate(kept):
         finished = str(record["finished_at"])
         created_at = finished if finished >= previous else previous
         previous = created_at
-        latest = index == len(kept) - 1
+        latest = index == len(kept) - 1 and not another_follows
         rounds.append(run_round(state, repo_id, record, sequence[str(record["run_id"])], created_at, latest=latest))
     return rounds
 
