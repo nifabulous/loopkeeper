@@ -200,10 +200,12 @@ def _read_open_findings(untrusted_root: Path, untrusted_cfg: object) -> "tuple[P
     """The open findings of earlier reviews a manifest declares, one JSON object per line, or None.
 
     Only a local review declares them (``untrusted.open_findings``). A declared file
-    that cannot be read, or has a line without a text ``id``, is a configuration error:
-    the review must not run without the findings it was asked to account for.
+    that cannot be read, or has a line that is not a compact finding record
+    (``prompt.previous_finding_from_line``), is a configuration error: the review must not
+    run without the findings it was asked to account for, and nothing but findings may
+    enter the block.
     """
-    from .prompt import PreviousFinding
+    from .prompt import previous_finding_from_line
 
     rel = untrusted_cfg.get("open_findings") if isinstance(untrusted_cfg, dict) else None
     if rel is None:
@@ -218,12 +220,9 @@ def _read_open_findings(untrusted_root: Path, untrusted_cfg: object) -> "tuple[P
         if not line.strip():
             continue
         try:
-            item = json.loads(line)
-        except ValueError:
-            raise ConfigError(f"open findings file has a line that is not JSON: {rel}") from None
-        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
-            raise ConfigError(f"open findings file has a line without an id: {rel}")
-        findings.append(PreviousFinding(id=item["id"], line=line))
+            findings.append(previous_finding_from_line(line))
+        except ValueError as exc:
+            raise ConfigError(f"open findings file {rel}: {exc}") from None
     return tuple(findings) or None
 
 

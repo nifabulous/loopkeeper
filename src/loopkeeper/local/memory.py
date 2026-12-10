@@ -17,7 +17,7 @@ from pathlib import Path
 
 from ..arbiter import replay_findings
 from ..errors import ConfigError
-from ..prompt import PreviousFinding
+from ..prompt import MAX_FINDING_NOTE_BYTES, PreviousFinding
 from ..schema import _is_sanitized_diff_file, parse_history
 from ..untrusted import defang
 from .history import branch_runs, build_rounds, select_history, validate_history
@@ -25,7 +25,7 @@ from .runs import list_run_entries, runs_root
 
 # The model's own words (a verification note) are bounded so one finding stays one short line:
 # at most this many bytes as written, that is as ASCII-escaped JSON.
-MAX_NOTE_BYTES = 300
+MAX_NOTE_BYTES = MAX_FINDING_NOTE_BYTES
 
 
 def _latest_note(rounds: Sequence[Mapping[str, object]], finding_id: str) -> str:

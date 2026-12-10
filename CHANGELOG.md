@@ -62,6 +62,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   same prompt as before.
 - `local-review --dry-run` reports `open_findings` and refuses what a real run
   would refuse.
+- A manifest's `untrusted.open_findings` file may hold nothing but compact finding
+  records, one ASCII JSON object per line (`id`, `sev`, `file`, `cat` and an optional
+  `note` of at most 300 bytes, within the trailer's own length limits); any other line is
+  a configuration error, so the block cannot carry anything but findings.
 - `local-review --branch NAME` records the branch a run belongs to; the
   pre-push hook passes the pushed branch, so hook reviews appear in its
   history.

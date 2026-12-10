@@ -8,6 +8,7 @@ and every category is a consumer-defined slug the policy declared itself.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 from .errors import ConfigError
@@ -41,12 +42,57 @@ OPEN_FINDINGS_NOTE = (
 )
 
 
+# The compact record of one open finding, as one ASCII JSON line (spec step 4b, PRD FR-05).
+FINDING_REQUIRED_FIELDS = ("id", "sev", "file", "cat")
+FINDING_FIELDS = (*FINDING_REQUIRED_FIELDS, "note")
+FINDING_SEVERITIES = ("P1", "P2", "P3")
+FINDING_ID_MAX = 64  # schema._IDENTITY_MAX_LEN
+FINDING_CAT_MAX = 64
+FINDING_FILE_MAX = 256  # schema._FILE_MAX_LEN
+MAX_FINDING_NOTE_BYTES = 300  # as written, that is as ASCII-escaped JSON
+
+
 @dataclass(frozen=True)
 class PreviousFinding:
     """One open finding of an earlier review: its id, and the line sent to the model."""
 
     id: str
     line: str
+
+
+def previous_finding_from_line(line: str) -> PreviousFinding:
+    """Parse one line of an open-findings file; raise ``ValueError`` unless it is a compact finding.
+
+    The line must be an ASCII JSON object with the text fields ``id``, ``sev`` (P1 to P3), ``file``
+    and ``cat``, and optionally a ``note`` of at most ``MAX_FINDING_NOTE_BYTES`` as written, within the
+    schema's own length limits, and nothing else. A caller cannot send anything larger or other than
+    a finding record through this block.
+    """
+    if not line.isascii():
+        raise ValueError("a line is not ASCII (non-ASCII text must be written as \\u escapes)")
+    try:
+        item = json.loads(line)
+    except ValueError:
+        raise ValueError("a line is not JSON") from None
+    if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+        raise ValueError("a line is not an object with a text id")
+    unexpected = sorted(set(item) - set(FINDING_FIELDS))
+    if unexpected:
+        raise ValueError(f"a line has an unexpected field: {unexpected[0]}")
+    for name, limit in (("id", FINDING_ID_MAX), ("file", FINDING_FILE_MAX), ("cat", FINDING_CAT_MAX)):
+        value = item.get(name)
+        if value is None:
+            raise ValueError(f"a line is missing {name}")
+        if not isinstance(value, str) or not value or len(value) > limit:
+            raise ValueError(f"a line has a bad {name} (text of 1 to {limit} characters)")
+    if item.get("sev") is None:
+        raise ValueError("a line is missing sev")
+    if item["sev"] not in FINDING_SEVERITIES:
+        raise ValueError("a line has a bad sev (P1, P2 or P3)")
+    note = item.get("note")
+    if note is not None and (not isinstance(note, str) or len(json.dumps(note)) - 2 > MAX_FINDING_NOTE_BYTES):
+        raise ValueError(f"a line has a bad note (text of at most {MAX_FINDING_NOTE_BYTES} bytes as written)")
+    return PreviousFinding(id=item["id"], line=line)
 
 
 @dataclass(frozen=True)
