@@ -388,6 +388,9 @@ def test_corrupt_run_record_exits_2_with_its_path(repo, model_env, fake_model, i
         ({"diff_truncated": 0}, "diff_truncated"),
         ({"changed_files": "app.py"}, "changed_files"),
         ({"mode": "Committed"}, "mode"),
+        ({"status": None}, "status"),
+        ({"status": 7}, "status"),
+        ({"status": "finished"}, "status"),
     ],
 )
 def test_bad_field_values_are_corrupt_records(repo, model_env, fake_model, isolated_env, capsys, changes, field):

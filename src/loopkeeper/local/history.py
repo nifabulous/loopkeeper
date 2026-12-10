@@ -26,7 +26,7 @@ from .git import run_git
 from .paths import check_regular_file, reject_inside_work_tree, state_dir
 from .registry import resolve_repo
 from .review import check_branch_label
-from .runs import MODES, RUN_ID_RE, list_run_entries, runs_root
+from .runs import MODES, RUN_ID_RE, STATUS_ERROR_AFTER_REPLY, list_run_entries, runs_root
 from .workspace import check_revision
 
 LOCAL_AUTHOR = "loopkeeper-local"
@@ -44,6 +44,9 @@ NO_DECISION_REASONS = (
 # Matched with ``fullmatch``: ``$`` would also accept a trailing newline.
 _SHA_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+# Every status a committed run is recorded with: a failure before the model answered, a failure
+# after it, or the status of the review itself (``cli.run_review``). Anything else is a corrupt record.
+_RUN_STATUSES = ("error", STATUS_ERROR_AFTER_REPLY, "complete", "UNVERIFIABLE", "MALFORMED-TRAILER")
 _MAX_COMMIT_LIST_BYTES = 16_000_000
 
 
@@ -151,6 +154,8 @@ def _check_review_run(state: Path, repo_id: str, record: Mapping[str, object]) -
     for key in ("valid", "diff_truncated"):
         if not isinstance(record.get(key), bool):
             problems.append(key)
+    if record.get("status") not in _RUN_STATUSES:
+        problems.append("status")
     if not _timestamp_ok(record.get("finished_at")):
         problems.append("finished_at")
     counts = record.get("counts")
