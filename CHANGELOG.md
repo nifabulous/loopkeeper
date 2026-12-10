@@ -66,6 +66,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   records, one ASCII JSON object per line (`id`, `sev`, `file`, `cat` and an optional
   `note` of at most 300 bytes, within the trailer's own length limits); any other line is
   a configuration error, so the block cannot carry anything but findings.
+- Run record version 2. Every new run record carries `config`: the effective,
+  non-secret review configuration (provider style and URL, model, reasoning
+  effort, output limits, and the review protocol version) and a deterministic
+  `sha256` fingerprint of exactly that. Equivalent configurations give equal
+  fingerprints (an unset API URL and the default URL, letter case, a default
+  port and a trailing slash). API keys never enter it, and user info in an API
+  URL (`https://user:token@host`) is stripped from it and redacted from the
+  recorded error text. Version 1 records stay readable and are never
+  rewritten; a version this Loopkeeper does not know, or a record whose
+  `config` or fingerprint is wrong, is an error naming its `run.json`. The
+  request timeout is not part of the configuration (it can fail a request, not
+  change its answer). `local-review --dry-run` reports `config_fingerprint`. An older
+  Loopkeeper reads a version 2 record as corrupt, so downgrading stops its hook.
 - `local-review --branch NAME` records the branch a run belongs to; the
   pre-push hook passes the pushed branch, so hook reviews appear in its
   history.

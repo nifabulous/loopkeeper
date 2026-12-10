@@ -7,13 +7,14 @@ import json
 import os
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from ..attestation import AttestationVerifier
 from ..errors import ConfigError, ManifestError, SecurityError, TransportError, TrustError
 from ..exit_codes import EXIT_GATE, exit_code_for_exception
 from ..review_output import summarize_trailer
+from .config_identity import config_record, url_secrets
 from .credentials import LocalSettings, resolve_local_settings
 from .locks import require_posix_locking, review_lock
 from .paths import config_file, default_trust_key_file, reject_inside_work_tree, state_dir
@@ -182,6 +183,7 @@ def _dry_run(
             "diff_bytes": len(collected.diff.encode("utf-8")),
             "diff_truncated": collected.diff_truncated or bool(coverage.cut(trusted=False)),
             "open_findings": staged.open_finding_count,
+            "config_fingerprint": config_record(local.model, local.settings)["fingerprint"] if local.model else None,
             "context_files": list(staged.context_files),
             "key_file": str(key_path),
             "key_status": "present" if key is not None else "would-create",
@@ -229,6 +231,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
         raise ConfigError(
             'no API key: pass --api-key-file, set LOOPKEEPER_API_KEY, or set "api_key_file" in the local config'
         )
+    config = config_record(local.model, local.settings)  # before any run directory exists: a bad URL port fails here
     require_posix_locking()
     register(state, info)  # metadata lock, taken before the review lock (spec 5.3, 5.6a)
     key = load_trust_key(key_path, create=True, repair_mode=True)
@@ -239,6 +242,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
         run_id, run_dir = create_run_dir(state, info.repo_id)
         record: dict[str, object] = {
             "schema": RUN_SCHEMA,
+            "config": config,
             "run_id": run_id,
             "repo_id": info.repo_id,
             "slug": info.slug,
@@ -294,7 +298,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
             record.update(
                 finished_at=utc_now(),
                 exit_code=exit_code_for_exception(exc),
-                error=_error_text(exc, local.api_key),
+                error=_error_text(exc, [local.api_key, *url_secrets(local.settings.api_base_url)]),
             )
             write_run_record(run_dir, record)
             raise
@@ -327,15 +331,29 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
     return exit_code
 
 
-def _error_text(exc: BaseException, api_key: str | None) -> str:
+def _error_text(exc: BaseException, secrets: Sequence[str | None]) -> str:
     """Message for an expected error (redacted); only the class name for anything else.
 
     An unexpected exception can quote request data in an escaped form that
     exact-match redaction cannot find, so its message is never stored.
     """
     if isinstance(exc, _EXPECTED_ERRORS):
-        return redact_error(exc, [api_key])
+        return redact_error(exc, secrets)
     return f"unexpected {exc.__class__.__name__}"
+
+
+def _config_file_url_secrets(env: Mapping[str, str]) -> tuple[str, ...]:
+    """The user info of the API URL the local config file holds, read leniently.
+
+    A bad URL in the config file is quoted by the error that rejects it, before the settings it belongs
+    to exist, so its user info has to be known first. Any problem reading the file means none.
+    """
+    try:
+        data = json.loads(config_file(env).read_text(encoding="utf-8"))
+        url = data.get("api_base_url") if isinstance(data, dict) else None
+        return url_secrets(url) if isinstance(url, str) else ()
+    except Exception:  # noqa: BLE001 - best effort; the real read reports its own errors
+        return ()
 
 
 def cmd_local_review(args: argparse.Namespace) -> int:
@@ -345,12 +363,16 @@ def cmd_local_review(args: argparse.Namespace) -> int:
     once settings load, so an error from any stage never prints a credential.
     """
     env = dict(os.environ)
-    known_secrets: list[str | None] = [env.get("LOOPKEEPER_API_KEY", "").strip() or None]
+    known_secrets: list[str | None] = [
+        env.get("LOOPKEEPER_API_KEY", "").strip() or None,
+        *url_secrets(args.api_base_url or env.get("LOOPKEEPER_API_BASE_URL")),
+        *_config_file_url_secrets(env),
+    ]
     try:
         return _review(args, env, known_secrets)
     except _EXPECTED_ERRORS as exc:
         print(f"local-review: {redact_error(exc, known_secrets)}", file=sys.stderr)
         raise
     except Exception as exc:
-        print(f"local-review: {_error_text(exc, None)}", file=sys.stderr)
+        print(f"local-review: {_error_text(exc, known_secrets)}", file=sys.stderr)
         raise
