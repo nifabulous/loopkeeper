@@ -15,6 +15,7 @@ from .errors import ConfigError
 from .policy import Policy
 from .redaction import SOURCE_PLACEHOLDER_LITERAL, RedactionResult
 from .review_output import REVIEW_TRAILER_CONTRACT
+from .schema import is_identity_slug
 from .truncate import truncate_utf8
 from .untrusted import defang, wrap_untrusted, wrap_untrusted_bounded
 
@@ -46,8 +47,7 @@ OPEN_FINDINGS_NOTE = (
 FINDING_REQUIRED_FIELDS = ("id", "sev", "file", "cat")
 FINDING_FIELDS = (*FINDING_REQUIRED_FIELDS, "note")
 FINDING_SEVERITIES = ("P0", "P1", "P2", "P3")  # the trailer allows P0; the arbiter folds it into P1
-FINDING_ID_MAX = 64  # schema._IDENTITY_MAX_LEN
-FINDING_CAT_MAX = 64
+FINDING_ID_MAX = 64  # schema.is_identity_slug
 FINDING_FILE_MAX = 256  # schema._FILE_MAX_LEN
 MAX_FINDING_NOTE_BYTES = 300  # as written, that is as ASCII-escaped JSON
 
@@ -63,8 +63,9 @@ class PreviousFinding:
 def previous_finding_from_line(line: str) -> PreviousFinding:
     """Parse one line of an open-findings file; raise ``ValueError`` unless it is a compact finding.
 
-    The line must be an ASCII JSON object with the text fields ``id``, ``sev`` (P0 to P3), ``file``
-    and ``cat``, and optionally a ``note`` of at most ``MAX_FINDING_NOTE_BYTES`` as written, within the
+    The line must be an ASCII JSON object with ``id`` and ``cat`` (the trailer's identity slugs:
+    ASCII kebab-case, which is checked after decoding), ``sev`` (P0 to P3), ``file`` (text of at most
+    256 characters), and optionally a ``note`` of at most ``MAX_FINDING_NOTE_BYTES`` as written, within the
     schema's own length limits, and nothing else. A caller cannot send anything larger or other than
     a finding record through this block.
 
@@ -87,12 +88,15 @@ def previous_finding_from_line(line: str) -> PreviousFinding:
     unexpected = sorted(set(item) - set(FINDING_FIELDS))
     if unexpected:
         raise ValueError(f"a line has an unexpected field: {unexpected[0]}")
-    for name, limit in (("id", FINDING_ID_MAX), ("file", FINDING_FILE_MAX), ("cat", FINDING_CAT_MAX)):
-        value = item.get(name)
-        if value is None:
+    for name in ("id", "file", "cat"):
+        if item.get(name) is None:
             raise ValueError(f"a line is missing {name}")
-        if not isinstance(value, str) or not value or len(value) > limit:
-            raise ValueError(f"a line has a bad {name} (text of 1 to {limit} characters)")
+    for name in ("id", "cat"):  # the identity fields use the trailer's own grammar: ASCII kebab-case
+        if not is_identity_slug(item[name]):
+            raise ValueError(f"a line has a bad {name} (lowercase kebab-case text of 1 to {FINDING_ID_MAX} characters)")
+    file_name = item["file"]
+    if not isinstance(file_name, str) or not file_name or len(file_name) > FINDING_FILE_MAX:
+        raise ValueError(f"a line has a bad file (text of 1 to {FINDING_FILE_MAX} characters)")
     if item.get("sev") is None:
         raise ValueError("a line is missing sev")
     if item["sev"] not in FINDING_SEVERITIES:
