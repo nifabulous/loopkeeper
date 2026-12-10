@@ -395,6 +395,12 @@ def _cmd_local_history(args: argparse.Namespace) -> int:
     return cmd_local_history(args)
 
 
+def _cmd_local_arbitrate(args: argparse.Namespace) -> int:
+    from .local.history import cmd_local_arbitrate
+
+    return cmd_local_arbitrate(args)
+
+
 def _cmd_triage(args: argparse.Namespace) -> int:
     from .artifacts import Provenance, render_artifact, write_artifacts
     from .manifest import load_manifest
@@ -736,6 +742,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_hooks_arguments(hooks_p)
     local_history_p = subparsers.add_parser("local-history", help="build the arbiter history from local runs")
     add_history_arguments(local_history_p)
+    local_arbitrate_p = subparsers.add_parser("local-arbitrate", help="run the arbiter on the local history")
+    add_history_arguments(local_arbitrate_p)
 
     return parser
 
@@ -749,6 +757,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "repos": _cmd_repos,
     "hooks": _cmd_hooks,
     "local-history": _cmd_local_history,
+    "local-arbitrate": _cmd_local_arbitrate,
 }
 
 

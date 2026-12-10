@@ -450,6 +450,28 @@ def build_local_history(
     )
 
 
+def arbitrate(local: LocalHistory) -> dict[str, object] | None:
+    """Run the existing arbiter on the history; None when there is no decision to make (spec 5.9d).
+
+    The history goes through a JSON round trip and ``parse_history``, exactly as
+    ``loopkeeper arbitrate --history`` reads a file.
+    """
+    if local.history is None:
+        return None
+    from ..arbiter import ArbiterConfig, decide
+
+    decision = decide(parse_history(json.loads(json.dumps(local.history))), ArbiterConfig())
+    return {
+        "recommendation": decision.recommendation,
+        "loop_action": decision.loop_action,
+        "cited_rule": decision.cited_rule,
+        "needs_human": decision.needs_human,
+        "round_count": decision.round_count,
+        "proposed_gaps": decision.proposed_gaps,
+        "detail": decision.detail[:512] if decision.detail else "",
+    }
+
+
 # --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
@@ -519,3 +541,53 @@ def cmd_local_history(args: argparse.Namespace) -> int:
         return 0
 
     return _run("local-history", body)
+
+
+def _caveats(local: LocalHistory) -> list[str]:
+    notes = []
+    if local.history is not None and not local.head_reviewed:
+        notes.append("newer commits on the branch are not reviewed yet")
+    if local.segment.excluded_runs:
+        why = {
+            "not-ancestor": "rewritten away or no longer in this branch",
+            "in-base": "of commits already part of the base",
+        }.get(local.segment.reason, local.segment.reason)
+        notes.append(f"{local.segment.excluded_runs} earlier review(s) left out: {why}")
+    if local.segment.skipped_later_runs:
+        notes.append(f"{local.segment.skipped_later_runs} review(s) of commits after the selected head are not included")
+    if local.pr_synthetic:
+        notes.append("local decision (no hosted PR number given)")
+    return notes
+
+
+def cmd_local_arbitrate(args: argparse.Namespace) -> int:
+    """``loopkeeper local-arbitrate``: the arbiter's decision on the local history. Exit 0 for every decision."""
+
+    def body() -> int:
+        local = _local_history(args)
+        decision = arbitrate(local)
+        result = {
+            **{key: value for key, value in local.to_dict().items() if key not in ("history", "no_decision_reason")},
+            "decision": decision,
+            "reason": local.no_decision_reason if decision is None else None,
+        }
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return 0
+        short = local.selected_head[:7]
+        if decision is None:
+            assert local.no_decision_reason is not None
+            reason = local.no_decision_reason
+            print(f"{local.branch} at {short}: no decision: {NO_DECISION_TEXT[reason]} (reason: {reason})")
+        else:
+            assert local.decided_head is not None
+            print(
+                f"{local.branch} at {short}: {decision['recommendation']} ({decision['cited_rule']}), "
+                f"{decision['round_count']} round(s), decided for {local.decided_head[:7]} "
+                f"against {local.base_ref} (merge base {str(local.trusted_revision)[:7]})"
+            )
+        for note in _caveats(local):
+            print(f"  {note}")
+        return 0
+
+    return _run("local-arbitrate", body)

@@ -32,6 +32,27 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Loopkeeper).
 - Local review git calls ignore `git replace` objects and grafts, so a review
   always sees the commits that are pushed.
+- `loopkeeper local-history` builds a Schema 1 arbiter history from a
+  branch's committed local reviews, and `loopkeeper local-arbitrate` runs the
+  existing arbiter on it. Every review of a commit the branch still contains
+  and its base does not is used, so a merge, a detour or a merged-in base never
+  hides an earlier finding. Reviews of commits that were rewritten away
+  (force-push, rebase, amend, reset, branch reuse) or that are already part of
+  the base are left out, and the output counts them. A truncated review that
+  reported findings keeps them; a truncated newest review is an invalid round,
+  as are runs that failed after the model replied. There is no decision when
+  there are no reviews, when the newest review is of an older commit than one
+  reviewed before it, when a commit merged in from another line was reviewed
+  outside the newest review's history, or when the base has moved under the
+  commit or can no longer be resolved. Every decision names the commit it was
+  made for and the base and merge base it used. Known limit: local reviews do
+  not yet pass the previous review to the model, so the model cannot mark a
+  finding resolved. Once a review reports a finding, a later review that no
+  longer reports it is an accounting gap and the decision is `NEEDS-HUMAN`; a
+  branch whose reviews never reported a finding can still reach `MERGE-CLEAN`.
+- `local-review --branch NAME` records the branch a run belongs to; the
+  pre-push hook passes the pushed branch, so hook reviews appear in its
+  history.
 - `attestation.sign_caller_attestation`, `review_output.summarize_trailer`, and
   `cli.run_review` with an explicit `ModelConfiguration`.
 
