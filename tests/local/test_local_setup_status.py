@@ -328,6 +328,30 @@ def test_a_credentials_error_is_reported_without_the_url_user_info(repo, model_e
     assert "tok3n-value" not in out and "credentials" in out and "must use https" in out
 
 
+def test_a_working_endpoint_is_shown_without_its_url_user_info(repo, model_env, monkeypatch, capsys):
+    monkeypatch.setenv("LOOPKEEPER_API_BASE_URL", "https://someuser:tok3n-value@Example.com:8443/v1/responses")
+    plain = _status(repo, capsys)
+    item = _by_name(plain)["credentials"]
+    assert item["status"] == "ok" and "endpoint https://example.com:8443/v1/responses" in item["reason"]
+    capsys.readouterr()
+    assert main(["status", "--repo", str(repo)]) == 0
+    for text in (json.dumps(plain), capsys.readouterr().out):
+        assert "someuser" not in text and "tok3n-value" not in text
+
+
+def test_a_policy_over_the_shared_budget_is_never_active_protection(repo, capsys):
+    # No context list: the policy alone has to fit the review's input limit, or the review cannot read it.
+    _write(repo, ".github/codex/review-policy.md", "x" * 120_001)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "oversized policy")
+    git(repo, "branch", "-f", "main", "HEAD")
+    install_pre_push(repo)
+    result = _status(repo, capsys)
+    policy = _by_name(result)["policy"]
+    assert policy["status"] == "missing" and "larger than" in policy["reason"]
+    assert result["protection"] != "active"
+
+
 def test_registration_follows_init_or_repos_add(repo, isolated_env, capsys):
     item = _by_name(_status(repo, capsys))["registered"]
     assert item["status"] == "missing" and "loopkeeper init" in item["hint"]
