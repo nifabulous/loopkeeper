@@ -187,3 +187,14 @@ def test_a_url_that_does_not_parse_gives_no_fingerprint_and_no_crash(repo, model
     assert current_fingerprint(dict(os.environ), repo) is None
     assert _push(repo) == 1
     assert fake_model.calls == []
+
+
+def test_the_other_configuration_message_is_not_printed_when_the_configuration_is_unknown(
+    repo, model_env, fake_model, isolated_env, monkeypatch, capsys
+):
+    fake_model.text = CLEAN_REVIEW
+    assert _push(repo) == 0
+    monkeypatch.delenv("LOOPKEEPER_MODEL")  # unknown: nothing was compared, so nothing can be said about "another model"
+    capsys.readouterr()
+    assert _push(repo) == 1
+    assert "another model or settings" not in capsys.readouterr().out

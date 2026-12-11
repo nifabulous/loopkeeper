@@ -504,7 +504,9 @@ def _gate_ref(
     ):
         _say(f"local Loopkeeper review already passed for {short} (base {base.ref}).")
         return True
-    if newest_passing_record(records, head_sha=commit, tree_sha=tree, base=base, allow_p2=allow_p2):
+    if config_fingerprint is not None and newest_passing_record(
+        records, head_sha=commit, tree_sha=tree, base=base, allow_p2=allow_p2
+    ):
         _say(
             f"a local Loopkeeper review of {short} passed, but with another model or settings "
             "(or before this version recorded them); reviewing again."

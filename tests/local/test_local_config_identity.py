@@ -142,8 +142,6 @@ def test_a_valid_config_passes():
         (lambda c: c.update(model=7), "model is not text"),
         (lambda c: c.update(protocol=True), "protocol is not a positive integer"),
         (lambda c: c.update(max_output_tokens=0), "max_output_tokens is not a positive integer"),
-        (lambda c: c.update(api_style="soap"), "not one Loopkeeper knows"),
-        (lambda c: c.update(reasoning_effort="extreme"), "not one Loopkeeper knows"),
         (lambda c: c.update(api_url="https://user:pw@example.com/v1"), "user info"),
         (lambda c: c.update(model="model-b"), "fingerprint does not match"),
         (lambda c: c.update(fingerprint="sha256:" + "0" * 64), "fingerprint does not match"),
@@ -156,3 +154,10 @@ def test_a_config_that_is_wrong_is_refused(mutate, message):
         check_config_record(config)
     with pytest.raises(ValueError):
         check_config_record("not a mapping")
+
+
+def test_a_stored_record_is_judged_on_its_shape_not_on_todays_allowed_values():
+    # A later release may drop an API style or an effort level; records made with it must stay readable.
+    configuration = {**review_configuration("model-a", SETTINGS), "api_style": "future-style", "reasoning_effort": "ultra"}
+    record = {**configuration, "fingerprint": fingerprint(configuration)}
+    assert check_config_record(record) == record

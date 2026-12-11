@@ -21,7 +21,7 @@ from pathlib import Path
 from ..errors import ConfigError
 from ..model_binding import Settings
 from ..prompt import REVIEW_PROTOCOL
-from ..transport import API_STYLES, EFFORTS, resolve_api_url
+from ..transport import resolve_api_url
 from .credentials import resolve_model_and_settings
 from .paths import config_file
 
@@ -106,7 +106,9 @@ def check_config_record(value: object) -> dict[str, object]:
     """Validate the ``config`` field of a run record; raise ``ValueError`` saying what is wrong.
 
     The fingerprint must be the one its own fields give, so an edited record cannot claim a
-    configuration it was not made with by changing only part of it.
+    configuration it was not made with by changing only part of it. The shape is checked, not the
+    values: a later release may drop an API style or an effort level, and records made with it
+    must stay readable.
     """
     if not isinstance(value, dict) or set(value) != set(RECORD_FIELDS):
         raise ValueError("config does not have exactly the fields " + ", ".join(RECORD_FIELDS))
@@ -116,8 +118,6 @@ def check_config_record(value: object) -> dict[str, object]:
     for name in ("protocol", "max_output_tokens", "max_output_bytes"):
         if not isinstance(value[name], int) or isinstance(value[name], bool) or value[name] < 1:
             raise ValueError(f"config {name} is not a positive integer")
-    if value["api_style"] not in API_STYLES or value["reasoning_effort"] not in EFFORTS:
-        raise ValueError("config api_style or reasoning_effort is not one Loopkeeper knows")
     if "@" in urllib.parse.urlsplit(str(value["api_url"])).netloc:
         raise ValueError("config api_url carries user info")
     if fingerprint(value) != value["fingerprint"]:

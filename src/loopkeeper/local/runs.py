@@ -125,6 +125,10 @@ def write_run_record(run_dir: Path, record: Mapping[str, object]) -> None:
     extra = sorted(set(record) - set(expected))
     if missing or extra:
         raise ValueError(f"run record fields wrong: missing {missing}, unexpected {extra}")
+    if record["schema"] == 2:  # never write a record that read_run_record would call corrupt
+        from .config_identity import check_config_record
+
+        check_config_record(record["config"])
     atomic_write_text(run_dir / "run.json", dump_json(dict(record)))
 
 

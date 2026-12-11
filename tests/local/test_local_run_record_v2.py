@@ -162,6 +162,17 @@ def test_a_version_2_record_needs_its_config_to_be_written(tmp_path):
         write_run_record(run_dir, {**record, "schema": 3, "config": {}})
 
 
+def test_a_version_2_record_with_a_config_that_could_not_be_read_back_is_not_written(tmp_path):
+    from loopkeeper.local.runs import create_run_dir
+
+    run_id, run_dir = create_run_dir(tmp_path / "state", "0123456789abcdef")
+    record = {name: None for name in RUN_FIELDS}
+    record.update(schema=2, run_id=run_id, changed_files=[], counts={}, config={**config_record("m", SETTINGS), "model": "other"})
+    with pytest.raises(ValueError, match="fingerprint does not match"):
+        write_run_record(run_dir, record)
+    assert not (run_dir / "run.json").exists()
+
+
 @pytest.mark.parametrize(
     "mutate, message",
     [
@@ -215,3 +226,42 @@ def test_version_1_records_and_a_change_of_model_do_not_restart_the_history(
     capsys.readouterr()
     assert main(["local-arbitrate", "--repo", str(repo), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["decision"]["recommendation"] != "MERGE-CLEAN"
+
+
+# --- the early, best-effort read of the config file ----------------------------
+
+
+def test_the_early_config_read_does_not_follow_a_symlink_or_block_on_a_fifo(isolated_env, tmp_path):
+    import os
+    import signal
+
+    from loopkeeper.local.review import _config_file_url_secrets
+
+    config = isolated_env / ".config" / "loopkeeper"
+    config.mkdir(parents=True)
+    target = tmp_path / "elsewhere.json"
+    target.write_text(json.dumps({"api_base_url": "https://u:tok3n-value@example.com/v1"}), encoding="utf-8")
+    (config / "local.json").symlink_to(target)
+    env = {"HOME": str(isolated_env)}
+    assert _config_file_url_secrets(env) == ()  # the real loader refuses a symlink, so the early read does too
+    (config / "local.json").unlink()
+    os.mkfifo(config / "local.json")
+    signal.signal(signal.SIGALRM, lambda *args: (_ for _ in ()).throw(TimeoutError("blocked on the FIFO")))
+    signal.alarm(5)
+    try:
+        assert _config_file_url_secrets(env) == ()
+    finally:
+        signal.alarm(0)
+
+
+def test_the_early_config_read_has_a_size_bound(isolated_env):
+    from loopkeeper.local.paths import MAX_JSON_BYTES
+    from loopkeeper.local.review import _config_file_url_secrets
+
+    config = isolated_env / ".config" / "loopkeeper"
+    config.mkdir(parents=True)
+    padding = "x" * (MAX_JSON_BYTES + 10)
+    (config / "local.json").write_text(
+        json.dumps({"api_base_url": "https://u:tok3n-value@example.com/v1", "pad": padding}), encoding="utf-8"
+    )
+    assert _config_file_url_secrets({"HOME": str(isolated_env)}) == ()

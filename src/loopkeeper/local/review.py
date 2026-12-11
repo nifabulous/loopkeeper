@@ -17,7 +17,7 @@ from ..review_output import summarize_trailer
 from .config_identity import config_record, url_secrets
 from .credentials import LocalSettings, resolve_local_settings
 from .locks import require_posix_locking, review_lock
-from .paths import config_file, default_trust_key_file, reject_inside_work_tree, state_dir
+from .paths import MAX_JSON_BYTES, check_regular_file, config_file, default_trust_key_file, reject_inside_work_tree, state_dir
 from .git import run_git
 from .registry import RepoInfo, register, resolve_repo
 from .runs import (
@@ -346,10 +346,16 @@ def _config_file_url_secrets(env: Mapping[str, str]) -> tuple[str, ...]:
     """The user info of the API URL the local config file holds, read leniently.
 
     A bad URL in the config file is quoted by the error that rejects it, before the settings it belongs
-    to exist, so its user info has to be known first. Any problem reading the file means none.
+    to exist, so its user info has to be known first. The file must pass what the real read requires
+    (a regular file, not a symlink, within ``MAX_JSON_BYTES``); any problem means none, and the real
+    read reports it in its own words.
     """
     try:
-        data = json.loads(config_file(env).read_text(encoding="utf-8"))
+        path = config_file(env)
+        check_regular_file(path, "local config")
+        if path.stat().st_size > MAX_JSON_BYTES:
+            return ()
+        data = json.loads(path.read_text(encoding="utf-8"))
         url = data.get("api_base_url") if isinstance(data, dict) else None
         return url_secrets(url) if isinstance(url, str) else ()
     except Exception:  # noqa: BLE001 - best effort; the real read reports its own errors
