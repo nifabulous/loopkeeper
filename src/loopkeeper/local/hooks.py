@@ -107,13 +107,31 @@ def is_managed_hook(text: str) -> bool:
     return len(lines) >= 2 and lines[0].startswith("#!") and lines[1].strip() == MANAGED_MARKER
 
 
-def _read_existing_hook(path: Path) -> str:
+def read_existing_hook(path: Path) -> str:
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     try:
         data = os.read(fd, MAX_EXISTING_HOOK_BYTES)
     finally:
         os.close(fd)
     return data.decode("utf-8", errors="replace")
+
+
+# A line that runs ``loopkeeper hooks pre-push``: at the start of the line or after ``exec``, ``then``,
+# ``;``, ``&&``, ``||``, ``!`` or ``(``. A comment, or the words inside ``echo "..."``, do not run it.
+# This reads the text; it cannot know what the shell would do (a mention after a ``;`` inside a quoted
+# string would pass), so ``status`` calls such a hook ``ok`` only as far as it can be read.
+_RUNS_LOOPKEEPER_RE = re.compile(r"(?:^|[;&|(!]|\bexec\b|\bthen\b|\bdo\b|\belse\b)\s*(?:\S*/)?loopkeeper\s+hooks\s+pre-push\b")
+
+
+def runs_loopkeeper(text: str) -> bool:
+    """True when a custom hook's text has a line that runs ``loopkeeper hooks pre-push`` (read, never executed)."""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if _RUNS_LOOPKEEPER_RE.search(line):
+            return True
+    return False
 
 
 def _write_executable(target: Path, text: str) -> None:
@@ -160,7 +178,7 @@ def install_pre_push(root: Path, *, force: bool = False, allow_global: bool = Fa
             return InstallResult(
                 installed=False, target=str(target), preserved=True, reason="existing pre-push is not a regular file"
             )
-        if not force and not is_managed_hook(_read_existing_hook(target)):
+        if not force and not is_managed_hook(read_existing_hook(target)):
             return InstallResult(
                 installed=False,
                 target=str(target),

@@ -32,6 +32,24 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Loopkeeper).
 - Local review git calls ignore `git replace` objects and grafts, so a review
   always sees the commits that are pushed.
+- `loopkeeper status` is a readiness checklist for the repository: the policy
+  and the context files at the merge base (a file only in the working tree or
+  on the branch is `waiting-for-merge`; the policy and the context files must
+  fit one 120,000-byte budget, as in a review), the hook, the local key, the
+  state folder, the model and API key (never printed), registration, and the
+  latest review, each with the next step when something is missing. It only
+  reads, and an unreadable file is a row of the list, not a failure. A hook
+  counts only if it is executable and is the managed one or a custom one with a
+  line that runs `loopkeeper hooks pre-push`; a comment or an `echo` that
+  mentions it does not. `protection` tells installed tooling from active
+  protection: `active` (a merged policy and a working hook), `blocked` (the hook
+  is there but the listed context files are not all at the merge base, so every
+  review fails and every push is refused), `inactive` (a merged policy but no
+  working hook), `waiting-for-merge` (the policy is only in the working tree, so
+  the hook lets pushes through, or is committed on the branch, so the hook
+  refuses its push until the policy is merged) and `unprotected` (no policy at
+  the merge base). It exits 0 whatever it finds, and 2 when the directory is not
+  a git work tree.
 - `loopkeeper local-history` builds a Schema 1 arbiter history from a
   branch's committed local reviews, and `loopkeeper local-arbitrate` runs the
   existing arbiter on it. Every review of a commit the branch still contains
