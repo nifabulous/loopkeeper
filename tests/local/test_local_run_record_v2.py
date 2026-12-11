@@ -235,7 +235,7 @@ def test_the_early_config_read_does_not_follow_a_symlink_or_block_on_a_fifo(isol
     import os
     import signal
 
-    from loopkeeper.local.review import _config_file_url_secrets
+    from loopkeeper.local.config_identity import config_file_url_secrets
 
     config = isolated_env / ".config" / "loopkeeper"
     config.mkdir(parents=True)
@@ -243,20 +243,20 @@ def test_the_early_config_read_does_not_follow_a_symlink_or_block_on_a_fifo(isol
     target.write_text(json.dumps({"api_base_url": "https://u:tok3n-value@example.com/v1"}), encoding="utf-8")
     (config / "local.json").symlink_to(target)
     env = {"HOME": str(isolated_env)}
-    assert _config_file_url_secrets(env) == ()  # the real loader refuses a symlink, so the early read does too
+    assert config_file_url_secrets(env) == ()  # the real loader refuses a symlink, so the early read does too
     (config / "local.json").unlink()
     os.mkfifo(config / "local.json")
     signal.signal(signal.SIGALRM, lambda *args: (_ for _ in ()).throw(TimeoutError("blocked on the FIFO")))
     signal.alarm(5)
     try:
-        assert _config_file_url_secrets(env) == ()
+        assert config_file_url_secrets(env) == ()
     finally:
         signal.alarm(0)
 
 
 def test_the_early_config_read_has_a_size_bound(isolated_env):
     from loopkeeper.local.paths import MAX_JSON_BYTES
-    from loopkeeper.local.review import _config_file_url_secrets
+    from loopkeeper.local.config_identity import config_file_url_secrets
 
     config = isolated_env / ".config" / "loopkeeper"
     config.mkdir(parents=True)
@@ -264,4 +264,4 @@ def test_the_early_config_read_has_a_size_bound(isolated_env):
     (config / "local.json").write_text(
         json.dumps({"api_base_url": "https://u:tok3n-value@example.com/v1", "pad": padding}), encoding="utf-8"
     )
-    assert _config_file_url_secrets({"HOME": str(isolated_env)}) == ()
+    assert config_file_url_secrets({"HOME": str(isolated_env)}) == ()

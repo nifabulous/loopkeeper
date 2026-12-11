@@ -23,7 +23,7 @@ from ..model_binding import Settings
 from ..prompt import REVIEW_PROTOCOL
 from ..transport import resolve_api_url
 from .credentials import resolve_model_and_settings
-from .paths import config_file
+from .paths import MAX_JSON_BYTES, check_regular_file, config_file
 
 FINGERPRINT_PREFIX = "sha256:"
 CONFIG_FIELDS = (
@@ -62,6 +62,26 @@ def effective_api_url(api_style: str, api_base_url: str | None) -> str:
     return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path.rstrip("/"), "", ""))
 
 
+def without_url_userinfo(url: str) -> str:
+    """Return ``url`` with any username and password removed from its authority.
+
+    This is deliberately a URL-aware operation rather than generic text redaction: endpoint
+    display must never expose URL credentials, while the endpoint itself remains readable.
+    """
+    parts = urllib.parse.urlsplit(url)
+    if "@" not in parts.netloc:
+        return url
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    try:
+        port = parts.port
+    except ValueError:
+        raise ConfigError("API base URL has an invalid port") from None
+    netloc = host if port is None else f"{host}:{port}"
+    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
 _MIN_PART = 4  # a shorter user name or password would garble the text around it more than it would hide
 
 
@@ -80,6 +100,26 @@ def url_secrets(api_base_url: str | None) -> tuple[str, ...]:
     for part in userinfo.split(":"):
         found.update(value for value in (part, urllib.parse.unquote(part)) if len(value) >= _MIN_PART)
     return tuple(sorted((value for value in found if value), key=len, reverse=True))
+
+
+def config_file_url_secrets(env: Mapping[str, str]) -> tuple[str, ...]:
+    """The user info of the API URL the local config file holds, read leniently.
+
+    A bad URL in the config file is quoted by the error that rejects it, before the settings it belongs
+    to exist, so its user info has to be known first. The file must pass what the real read requires
+    (a regular file, not a symlink, within ``MAX_JSON_BYTES``); any problem means none, and the real
+    read reports it in its own words.
+    """
+    try:
+        path = config_file(env)
+        check_regular_file(path, "local config")
+        if path.stat().st_size > MAX_JSON_BYTES:
+            return ()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        url = data.get("api_base_url") if isinstance(data, dict) else None
+        return url_secrets(url) if isinstance(url, str) else ()
+    except Exception:  # noqa: BLE001 - best effort; the real read reports its own errors
+        return ()
 
 
 def review_configuration(model: str, settings: Settings) -> dict[str, object]:

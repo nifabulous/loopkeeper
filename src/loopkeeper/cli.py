@@ -468,6 +468,18 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
     return cmd_hooks(args)
 
 
+def _cmd_init(args: argparse.Namespace) -> int:
+    from .local.setup import cmd_init
+
+    return cmd_init(args)
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    from .local.setup import cmd_status
+
+    return cmd_status(args)
+
+
 def _cmd_local_history(args: argparse.Namespace) -> int:
     from .local.history import cmd_local_history
 
@@ -813,6 +825,7 @@ def build_parser() -> argparse.ArgumentParser:
     from .local.history import add_history_arguments
     from .local.hooks import add_hooks_arguments
     from .local.registry import add_repos_arguments
+    from .local.setup import add_init_arguments, add_status_arguments
     from .local.review import add_local_review_arguments
 
     local_review_p = subparsers.add_parser("local-review", help="review local changes without CI and record the run")
@@ -821,6 +834,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_repos_arguments(repos_p)
     hooks_p = subparsers.add_parser("hooks", help="install the pre-push hook, or run its gate")
     add_hooks_arguments(hooks_p)
+    init_p = subparsers.add_parser("init", help="set up local review in this repository (never commits or pushes)")
+    add_init_arguments(init_p)
+    status_p = subparsers.add_parser("status", help="show whether local review is set up and protecting pushes")
+    add_status_arguments(status_p)
     local_history_p = subparsers.add_parser("local-history", help="build the arbiter history from local runs")
     add_history_arguments(local_history_p)
     local_arbitrate_p = subparsers.add_parser("local-arbitrate", help="run the arbiter on the local history")
@@ -837,6 +854,8 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "local-review": _cmd_local_review,
     "repos": _cmd_repos,
     "hooks": _cmd_hooks,
+    "init": _cmd_init,
+    "status": _cmd_status,
     "local-history": _cmd_local_history,
     "local-arbitrate": _cmd_local_arbitrate,
 }

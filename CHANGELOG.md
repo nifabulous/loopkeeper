@@ -32,6 +32,39 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Loopkeeper).
 - Local review git calls ignore `git replace` objects and grafts, so a review
   always sees the commits that are pushed.
+- `loopkeeper init` sets up local review in the current repository: it creates
+  `.github/codex/review-policy.md` and `.github/codex/context-files.txt` from the
+  packaged starters when they are missing (never overwriting, never writing
+  through a symlinked folder), installs the managed pre-push hook (a custom hook,
+  or a managed one with changes of its own, is left as it is and the command says
+  how to chain it or that `loopkeeper hooks install` replaces it), registers the
+  repository, and prints what is left to do. It never stages, commits, switches
+  branch or pushes. The starter files take effect only after you commit them and
+  merge them into the base branch, because reviews read them from the merge
+  base. The hook refuses the push of the branch that adds the policy until it is
+  merged (its review reads the policy from the merge base), so push that branch
+  once with `SKIP_LOOPKEEPER_PRE_PUSH=1`; `init` says so. A tracked starter file
+  that is missing from the working tree is not recreated. `--dry-run` shows the
+  plan, makes the refusals a real run would, and writes nothing (not even the
+  state folder); `--no-hook` skips the hook; `--json` prints the result.
+- `loopkeeper status` is a readiness checklist for the repository: the policy
+  and the context files at the merge base (a file only in the working tree or
+  on the branch is `waiting-for-merge`; the policy and the context files must
+  fit one 120,000-byte budget, as in a review), the hook, the local key, the
+  state folder, the model and API key (never printed), registration, and the
+  latest review, each with the next step when something is missing. It only
+  reads, and an unreadable file is a row of the list, not a failure. A hook
+  counts only if it is executable and is the managed one or a custom one with a
+  line that runs `loopkeeper hooks pre-push`; a comment or an `echo` that
+  mentions it does not. `protection` tells installed tooling from active
+  protection: `active` (a merged policy and a working hook), `blocked` (the hook
+  is there but the listed context files are not all at the merge base, so every
+  review fails and every push is refused), `inactive` (a merged policy but no
+  working hook), `waiting-for-merge` (the policy is only in the working tree, so
+  the hook lets pushes through, or is committed on the branch, so the hook
+  refuses its push until the policy is merged) and `unprotected` (no policy at
+  the merge base). It exits 0 whatever it finds, and 2 when the directory is not
+  a git work tree.
 - `loopkeeper local-history` builds a Schema 1 arbiter history from a
   branch's committed local reviews, and `loopkeeper local-arbitrate` runs the
   existing arbiter on it. Every review of a commit the branch still contains

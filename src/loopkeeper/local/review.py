@@ -14,10 +14,10 @@ from ..attestation import AttestationVerifier
 from ..errors import ConfigError, ManifestError, SecurityError, TransportError, TrustError
 from ..exit_codes import EXIT_GATE, exit_code_for_exception
 from ..review_output import summarize_trailer
-from .config_identity import config_record, url_secrets
+from .config_identity import config_file_url_secrets, config_record, url_secrets
 from .credentials import LocalSettings, resolve_local_settings
 from .locks import require_posix_locking, review_lock
-from .paths import MAX_JSON_BYTES, check_regular_file, config_file, default_trust_key_file, reject_inside_work_tree, state_dir
+from .paths import config_file, default_trust_key_file, reject_inside_work_tree, state_dir
 from .git import run_git
 from .registry import RepoInfo, register, resolve_repo
 from .runs import (
@@ -342,26 +342,6 @@ def _error_text(exc: BaseException, secrets: Sequence[str | None]) -> str:
     return f"unexpected {exc.__class__.__name__}"
 
 
-def _config_file_url_secrets(env: Mapping[str, str]) -> tuple[str, ...]:
-    """The user info of the API URL the local config file holds, read leniently.
-
-    A bad URL in the config file is quoted by the error that rejects it, before the settings it belongs
-    to exist, so its user info has to be known first. The file must pass what the real read requires
-    (a regular file, not a symlink, within ``MAX_JSON_BYTES``); any problem means none, and the real
-    read reports it in its own words.
-    """
-    try:
-        path = config_file(env)
-        check_regular_file(path, "local config")
-        if path.stat().st_size > MAX_JSON_BYTES:
-            return ()
-        data = json.loads(path.read_text(encoding="utf-8"))
-        url = data.get("api_base_url") if isinstance(data, dict) else None
-        return url_secrets(url) if isinstance(url, str) else ()
-    except Exception:  # noqa: BLE001 - best effort; the real read reports its own errors
-        return ()
-
-
 def cmd_local_review(args: argparse.Namespace) -> int:
     """Entry point from ``loopkeeper.cli``. Prints a one-line redacted reason before re-raising.
 
@@ -372,7 +352,7 @@ def cmd_local_review(args: argparse.Namespace) -> int:
     known_secrets: list[str | None] = [
         env.get("LOOPKEEPER_API_KEY", "").strip() or None,
         *url_secrets(args.api_base_url or env.get("LOOPKEEPER_API_BASE_URL")),
-        *_config_file_url_secrets(env),
+        *config_file_url_secrets(env),
     ]
     try:
         return _review(args, env, known_secrets)
