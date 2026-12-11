@@ -13,6 +13,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -116,23 +117,50 @@ def read_existing_hook(path: Path) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-# A line that runs ``loopkeeper hooks pre-push``: at the start of the line or after ``exec``, ``then``,
-# ``;``, ``&&``, ``||``, ``!`` or ``(``. A comment, or the words inside ``echo "..."``, do not run it.
-# This reads the text; it cannot know what the shell would do (a mention after a ``;`` inside a quoted
-# string would pass), so ``status`` calls such a hook ``ok`` only as far as it can be read.
-# A launcher may sit in front of the command (``env``, ``uvx``, ``uv run``, ``npx``, ``pipx run``,
-# ``poetry run``, ``python -m``), and the program may be a variable (``"$LOOPKEEPER_BIN"``).
-# A directory prefix holds no quote, so a quote can only wrap the whole program word: ``"loopkeeper hooks pre-push"``
-# is one command name to the shell (not a run), while ``"$LOOPKEEPER_BIN" hooks pre-push`` is a run.
-_DIR = r"(?:[^\s\"'`;&|()<>]*/)?"
-_VAR = r"\$(?:\w+|\{\w+\})"
-_LAUNCHER = (
-    rf"(?:{_DIR}env\s+(?:\w+=\S*\s+)*|uvx\s+|uv\s+run\s+|npx\s+|pipx\s+run\s+|poetry\s+run\s+|{_DIR}python3?\s+-m\s+)?"
-)
-_PROGRAM = rf"(?:{_DIR}loopkeeper|{_VAR}|\"{_DIR}loopkeeper\"|\"{_VAR}\"|'{_DIR}loopkeeper')"
-_RUNS_LOOPKEEPER_RE = re.compile(
-    r"(?:^|[;&|(!]|\bexec\b|\bthen\b|\bdo\b|\belse\b)\s*" + _LAUNCHER + _PROGRAM + r"\s+hooks\s+pre-push\b"
-)
+# A line that runs ``loopkeeper hooks pre-push``: at the start of a shell command or after a
+# control operator. A comment, or the words inside ``echo "..."``, do not run it. Tokenizing
+# first is important: ``"$LOOPKEEPER_BIN hooks pre-push"`` is one command word, not a launcher
+# variable followed by two arguments. A launcher may sit in front of the command (``env``,
+# ``uvx``, ``uv run``, ``npx``, ``pipx run``, ``poetry run``, ``python -m``), and the program
+# may be a variable (``"$LOOPKEEPER_BIN"``).
+_SHELL_BOUNDARIES = frozenset((";", "&&", "||", "|", "(", ")"))
+_SHELL_PREFIXES = frozenset(("if", "then", "do", "else", "elif", "!", "exec"))
+_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
+_PYTHON_RE = re.compile(r"(?:.*/)?python3?$")
+_VARIABLE_RE = re.compile(r"^\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})$")
+
+
+def _shell_words(line: str) -> list[str] | None:
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|()")
+    lexer.whitespace_split = True
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def _is_loopkeeper_program(word: str) -> bool:
+    return word == "loopkeeper" or word.endswith("/loopkeeper") or bool(_VARIABLE_RE.fullmatch(word))
+
+
+def _runs_loopkeeper_command(words: list[str]) -> bool:
+    while words and words[0] in _SHELL_PREFIXES:
+        words = words[1:]
+    if not words:
+        return False
+    command = words
+    basename = command[0].rsplit("/", 1)[-1]
+    if basename == "env":
+        command = command[1:]
+        while command and _ENV_ASSIGNMENT_RE.match(command[0]):
+            command = command[1:]
+    elif basename in {"uvx", "npx"}:
+        command = command[1:]
+    elif basename in {"uv", "pipx", "poetry"} and len(command) >= 2 and command[1] == "run":
+        command = command[2:]
+    elif _PYTHON_RE.fullmatch(command[0]) and len(command) >= 3 and command[1] == "-m":
+        command = command[2:]
+    return len(command) >= 3 and _is_loopkeeper_program(command[0]) and command[1:3] == ["hooks", "pre-push"]
 
 
 def runs_loopkeeper(text: str) -> bool:
@@ -141,8 +169,17 @@ def runs_loopkeeper(text: str) -> bool:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        if _RUNS_LOOPKEEPER_RE.search(line):
-            return True
+        words = _shell_words(line)
+        if words is None:
+            continue
+        command: list[str] = []
+        for word in [*words, ";"]:
+            if word in _SHELL_BOUNDARIES:
+                if _runs_loopkeeper_command(command):
+                    return True
+                command = []
+            else:
+                command.append(word)
     return False
 
 

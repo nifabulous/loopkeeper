@@ -262,6 +262,20 @@ def test_a_hook_that_only_mentions_loopkeeper_is_not_protection(repo, capsys, bo
     assert _by_name(result)["hook"]["status"] == "missing" and result["protection"] == "inactive"
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        '"loopkeeper hooks pre-push"\nexit 0',
+        '"$LOOPKEEPER_BIN hooks pre-push"\nexit 0',
+        '"/usr/local/bin/loopkeeper hooks pre-push"\nexit 0',
+    ],
+)
+def test_a_hook_that_quotes_the_full_loopkeeper_command_is_not_protection(repo, capsys, body):
+    _write_hook(repo, f"#!/bin/sh\n{body}\n")
+    result = _status(repo, capsys)
+    assert _by_name(result)["hook"]["status"] == "missing" and result["protection"] == "inactive"
+
+
 def test_a_hook_without_the_executable_bit_is_not_protection(repo, capsys):
     install_pre_push(repo)
     _hook_path(repo).chmod(0o644)  # git skips a hook that is not executable
