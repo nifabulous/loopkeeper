@@ -154,7 +154,8 @@ def _policy_item(
         )
         return item, 0, on_branch
     try:
-        blob = read_trusted_blob(root, revision, POLICY_REL, required=False)
+        # The policy comes first in the shared budget, so it may use all of it (a review reads it the same way).
+        blob = read_trusted_blob(root, revision, POLICY_REL, required=False, max_bytes=MAX_INPUT_BYTES)
     except (ConfigError, TrustError) as exc:
         return Item("policy", MISSING, str(exc), f"fix {POLICY_REL} on the base branch"), 0, on_branch
     if blob is not None:
