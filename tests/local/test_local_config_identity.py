@@ -48,6 +48,22 @@ def test_equivalent_spellings_of_one_url_are_one_url(spelled):
     assert effective_api_url("responses", spelled) == RESPONSES_API_URL
 
 
+@pytest.mark.parametrize("url", ["https://api.example/v1?tenant=a", "https://api.example/v1#section"])
+def test_a_url_with_a_query_or_fragment_never_gets_a_fingerprint(url):
+    # Settings and the transport refuse them, so two tenants can never share a fingerprint by accident.
+    with pytest.raises(ConfigError, match="query or fragment"):
+        Settings(api_base_url=url)
+    with pytest.raises(Exception, match="query or fragment"):
+        effective_api_url("responses", url)
+
+
+def test_effective_api_url_refuses_a_query_even_if_the_transport_were_to_allow_one(monkeypatch):
+    # Dropping a query silently would give two endpoints one fingerprint; failing is the safe direction.
+    monkeypatch.setattr("loopkeeper.local.config_identity.resolve_api_url", lambda style, url: "https://api.example/v1?tenant=a")
+    with pytest.raises(ConfigError, match="query or fragment"):
+        effective_api_url("responses", "https://api.example/v1?tenant=a")
+
+
 def test_a_different_port_path_or_host_is_a_different_url():
     base = effective_api_url("responses", "https://example.com/v1/responses")
     assert effective_api_url("responses", "https://example.com:8443/v1/responses") != base

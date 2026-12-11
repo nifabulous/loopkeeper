@@ -47,6 +47,10 @@ def effective_api_url(api_style: str, api_base_url: str | None) -> str:
     dropped, and user info is removed.
     """
     parts = urllib.parse.urlsplit(resolve_api_url(api_style, api_base_url))
+    if parts.query or parts.fragment:
+        # Settings and the transport refuse these today. Were that ever relaxed, dropping them here would give
+        # two endpoints (two tenants, say) one fingerprint, so refuse instead.
+        raise ConfigError("API base URL must not carry a query or fragment")
     host = parts.hostname or ""  # urlsplit already lower-cases the scheme and the host
     if ":" in host:
         host = f"[{host}]"
