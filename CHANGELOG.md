@@ -186,9 +186,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `refs/remotes/origin/master`, `refs/heads/main` and `refs/heads/master`, so a
   stale local `main` no longer pulls merged work into the review, a ref named
   `origin/main` cannot shadow the base, and the pre-push hook can reuse a hand
-  review. In a fork with an `upstream` remote the hook may choose
-  `upstream/main` where a hand review uses `origin/main`; pass `--base` to
-  match it.
+  review. Manual reviews and the hook now share the remote-aware closest-base
+  resolver, including fork `upstream` tracking branches.
+- Hook setup detection now tokenizes shell commands before looking for the
+  Loopkeeper invocation, so separators or `then` inside quoted strings do not
+  count as a working pre-push gate.
 
 ## [0.1.1] - 2026-09-01
 

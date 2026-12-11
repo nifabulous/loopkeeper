@@ -12,7 +12,7 @@ import loopkeeper
 from loopkeeper.cli import _FsTrustedReader, main
 from loopkeeper.errors import TransportError
 from loopkeeper.local import runs as runs_mod
-from loopkeeper.local.hooks import run_pre_push
+from loopkeeper.local.hooks import base_candidates, expected_base, run_pre_push
 from loopkeeper.local.registry import resolve_repo
 from loopkeeper.local.runs import create_run_dir, list_runs
 from loopkeeper.errors import ConfigError
@@ -210,6 +210,29 @@ def test_default_base_prefers_the_remote_tracking_branch(repo, tmp_path):
     git(repo, "fetch", "-q", "origin")
     git(repo, "tag", "origin/main", "feature")  # a tag shadowing the short name changes nothing
     assert resolve_base(repo, None).ref == "refs/remotes/origin/main"
+
+
+def test_default_hand_base_matches_hook_base_in_a_fork(repo, tmp_path):
+    first_feature = _sha(repo)
+    (repo / "second.txt").write_text("second feature commit\n", encoding="utf-8")
+    git(repo, "add", "second.txt")
+    git(repo, "commit", "-qm", "second feature commit")
+
+    origin = tmp_path / "origin.git"
+    upstream = tmp_path / "upstream.git"
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    git(tmp_path, "init", "-q", "--bare", str(upstream))
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "remote", "add", "upstream", str(upstream))
+    git(repo, "push", "-q", "--no-verify", "origin", "main")
+    git(repo, "push", "-q", "--no-verify", "upstream", f"{first_feature}:refs/heads/main")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "fetch", "-q", "upstream")
+
+    hand = resolve_base(repo, None)
+    hook = expected_base(repo, _sha(repo), base_candidates(repo, None))
+    assert hook is not None
+    assert hand.ref == hook.ref == "refs/remotes/upstream/main"
 
 
 def test_hand_review_with_the_default_base_satisfies_the_hook(repo, model_env, fake_model):

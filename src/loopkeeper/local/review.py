@@ -221,7 +221,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
     )
     local = resolve_local_settings(_flags(args), env, config_file(env), info.root)
     known_secrets.append(local.api_key)  # every later error, stderr included, is redacted with it
-    base = resolve_base(info.root, args.base)
+    base = resolve_base(info.root, args.base, args.head)
     if args.dry_run:
         return _dry_run(args, info, base, key_path, local, state)
 
