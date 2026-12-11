@@ -32,6 +32,20 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Loopkeeper).
 - Local review git calls ignore `git replace` objects and grafts, so a review
   always sees the commits that are pushed.
+- `loopkeeper init` sets up local review in the current repository: it creates
+  `.github/codex/review-policy.md` and `.github/codex/context-files.txt` from the
+  packaged starters when they are missing (never overwriting, never writing
+  through a symlinked folder), installs the managed pre-push hook (a custom hook
+  is left as it is and the command says how to chain it), registers the
+  repository, and prints what is left to do. It never stages, commits, switches
+  branch or pushes. The starter files take effect only after you commit them and
+  merge them into the base branch, because reviews read them from the merge
+  base. The hook refuses the push of the branch that adds the policy until it is
+  merged (its review reads the policy from the merge base), so push that branch
+  once with `SKIP_LOOPKEEPER_PRE_PUSH=1`; `init` says so. A tracked starter file
+  that is missing from the working tree is not recreated. `--dry-run` shows the
+  plan, makes the refusals a real run would, and writes nothing (not even the
+  state folder); `--no-hook` skips the hook; `--json` prints the result.
 - `loopkeeper status` is a readiness checklist for the repository: the policy
   and the context files at the merge base (a file only in the working tree or
   on the branch is `waiting-for-merge`; the policy and the context files must

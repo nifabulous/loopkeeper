@@ -18,18 +18,21 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..artifacts import read_resource_text
 from ..errors import ConfigError, TrustError
 from .config_identity import config_file_url_secrets, effective_api_url, url_secrets
 from .credentials import resolve_local_settings
 from .git import run_git
 from .hooks import (
+    SHIM_RESOURCE,
+    install_pre_push,
     is_managed_hook,
     read_existing_hook,
     resolve_hooks_dir,
     runs_loopkeeper,
 )
 from .paths import config_file, default_trust_key_file, reject_inside_work_tree, state_dir
-from .registry import RepoInfo, load_registry, resolve_repo
+from .registry import RepoInfo, load_registry, register, resolve_repo
 from .runs import list_runs, redact_error
 from .workspace import (
     CONTEXT_LIST_REL,
@@ -47,6 +50,10 @@ MISSING = "missing"
 WAITING = "waiting-for-merge"
 INFO = "info"
 
+STARTERS = (
+    (POLICY_REL, "local/review-policy.md"),
+    (CONTEXT_LIST_REL, "local/context-files.txt"),
+)
 PROTECTIONS = ("active", "blocked", "inactive", "waiting-for-merge", "unprotected")
 HOOK_COMMAND = 'loopkeeper hooks pre-push "$@"'
 BOOTSTRAP = (
@@ -402,8 +409,191 @@ def render_status(status: Status) -> str:
 
 
 # --------------------------------------------------------------------------
+# init
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Step:
+    """One thing ``init`` does or leaves alone. ``action`` is create, present, install, update,
+    preserve, unavailable, skip, register or registered."""
+
+    item: str
+    action: str
+    detail: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {"item": self.item, "action": self.action, "detail": self.detail}
+
+
+@dataclass(frozen=True)
+class SetupPlan:
+    slug: str
+    root: str
+    steps: tuple[Step, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return {"repo": self.slug, "root": self.root, "steps": [step.to_dict() for step in self.steps]}
+
+
+def _hook_step(root: Path) -> Step:
+    hooks_dir, why = resolve_hooks_dir(root, allow_global=False)
+    if hooks_dir is None:
+        return Step("hook", "unavailable", f"{why}; `loopkeeper hooks install --allow-global-hooks` can opt in")
+    target = hooks_dir / "pre-push"
+    if target.is_symlink():
+        return Step("hook", "preserve", f"{target} is a symlink; it is never followed or replaced")
+    if not os.path.lexists(target):
+        return Step("hook", "install", str(target))
+    if not target.is_file():
+        return Step("hook", "preserve", f"{target} is not a regular file")
+    try:
+        text = read_existing_hook(target)
+    except OSError as exc:
+        return Step("hook", "preserve", f"{target} cannot be read ({exc.__class__.__name__})")
+    if is_managed_hook(text):
+        if text != read_resource_text(SHIM_RESOURCE):
+            return Step("hook", "update", str(target))
+        if not os.access(target, os.X_OK):
+            return Step("hook", "update", f"{target} is not executable, so git skips it")
+        return Step("hook", "present", str(target))
+    if runs_loopkeeper(text):
+        return Step("hook", "present", f"{target} is a custom hook that already runs `loopkeeper hooks pre-push`")
+    return Step(
+        "hook",
+        "preserve",
+        f"{target} is a custom hook and is left as it is; add `{HOOK_COMMAND}` to it, or run `loopkeeper hooks install --force`",
+    )
+
+
+def _check_folders(root: Path, rel: str) -> None:
+    """Refuse to create *rel* below a symlinked folder."""
+    current = root
+    for part in Path(rel).parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            raise ConfigError(f"refusing to write through a symlinked folder: {current}")
+
+
+def _tracked(root: Path, rel: str) -> bool:
+    return bool((run_git(root, ["ls-files", "--", rel], allow_failure=True) or "").strip())
+
+
+def _file_step(root: Path, rel: str) -> Step:
+    if os.path.lexists(root / rel):
+        return Step("file", "present", rel)
+    if _tracked(root, rel):
+        return Step("file", "present", f"{rel} (tracked but missing from the working tree; restore it with `git checkout -- {rel}`)")
+    _check_folders(root, rel)
+    return Step("file", "create", rel)
+
+
+def plan_init(info: RepoInfo, env: Mapping[str, str], *, hook: bool = True) -> SetupPlan:
+    """What ``init`` would do, without doing or writing anything (``--dry-run`` prints this).
+
+    It makes every refusal ``init`` would make, so a dry run that succeeds is a run that will.
+    """
+    root = info.root
+    reject_inside_work_tree(state_dir(env), root, "state directory")
+    steps = [_file_step(root, rel) for rel, _resource in STARTERS]
+    steps.append(_hook_step(root) if hook else Step("hook", "skip", "--no-hook"))
+    registered = info.repo_id in load_registry(state_dir(env))
+    steps.append(Step("registry", "registered" if registered else "register", info.slug))
+    return SetupPlan(slug=info.slug, root=str(root), steps=tuple(steps))
+
+
+def _create_starter(root: Path, rel: str, resource: str) -> None:
+    """Create *rel* from its starter resource; never overwrite, never write through a symlinked folder."""
+    _check_folders(root, rel)
+    current = root
+    for part in Path(rel).parts[:-1]:
+        current = current / part
+        try:
+            current.mkdir(exist_ok=True)
+        except OSError as exc:
+            raise ConfigError(f"cannot create the folder {current}: {exc.strerror or exc.__class__.__name__}") from None
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(root / rel, flags, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(read_resource_text(resource))
+
+
+def apply_init(info: RepoInfo, env: Mapping[str, str], plan: SetupPlan) -> SetupPlan:
+    """Carry out *plan*; returns the steps as they ended up.
+
+    A file another run created first is ``present``, and a hook that cannot be written is ``preserve``
+    with the reason: the rest of the setup still happens.
+    """
+    root = info.root
+    state = reject_inside_work_tree(state_dir(env), root, "state directory")
+    done: list[Step] = []
+    for step in plan.steps:
+        if step.item == "file" and step.action == "create":
+            try:
+                _create_starter(root, step.detail, dict(STARTERS)[step.detail])
+            except FileExistsError:
+                step = Step("file", "present", step.detail)
+            except OSError as exc:
+                raise ConfigError(f"cannot create {step.detail}: {exc.strerror or exc.__class__.__name__}") from None
+        elif step.item == "hook" and step.action in ("install", "update"):
+            try:
+                result = install_pre_push(root)
+            except OSError as exc:
+                step = Step("hook", "preserve", f"the hook could not be written ({exc.strerror or exc.__class__.__name__})")
+            else:
+                if not result.installed:
+                    step = Step("hook", "preserve", result.reason or "the hook was not installed")
+        elif step.item == "registry" and step.action == "register":
+            register(state, info)
+        done.append(step)
+    return SetupPlan(slug=plan.slug, root=plan.root, steps=tuple(done))
+
+
+_VERBS = {
+    "create": ("create", "created"),
+    "install": ("install", "installed"),
+    "update": ("update", "updated"),
+    "register": ("register", "registered"),
+}
+
+
+def render_init(plan: SetupPlan, *, dry_run: bool, left: tuple[Item, ...], status: Status | None) -> str:
+    lines = [f"{plan.slug} ({plan.root})", ""]
+    for step in plan.steps:
+        verb = _VERBS.get(step.action)
+        word = (verb[0] if dry_run else verb[1]) if verb else step.action
+        prefix = "would " if dry_run and verb else ""
+        lines.append(f"  {prefix}{word:<12} {step.item:<9} {step.detail}")
+    if dry_run:
+        lines += ["", "dry run: nothing was written."]
+        return "\n".join(lines)
+    lines.append("")
+    lines.append("Nothing was committed, staged or pushed.")
+    if left:
+        lines += ["", "Still to do:"]
+        for number, item in enumerate(left, 1):
+            lines.append(f"  {number}. {item.name}: {item.reason}")
+            if item.hint:
+                lines.append(f"     {item.hint}")
+    if status is not None:
+        lines += ["", f"protection: {status.protection}: {status.protection_reason}"]
+    return "\n".join(lines)
+
+
+def _left_to_do(status: Status) -> tuple[Item, ...]:
+    return tuple(item for item in status.items if item.status in (MISSING, WAITING))
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
+
+
+def add_init_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--repo", default=None, help="path inside the repository (default: current directory)")
+    parser.add_argument("--dry-run", dest="dry_run", action="store_true", help="show what would be done; write nothing")
+    parser.add_argument("--no-hook", dest="no_hook", action="store_true", help="do not install the pre-push hook")
+    parser.add_argument("--json", action="store_true", help="print the result as JSON")
 
 
 def add_status_arguments(parser: argparse.ArgumentParser) -> None:
@@ -418,6 +608,31 @@ def _run(name: str, body: Callable[[], int]) -> int:
     except (ConfigError, TrustError, PermissionError, OSError) as exc:
         print(f"{name}: {exc}", file=sys.stderr)
         raise
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    def body() -> int:
+        env = dict(os.environ)
+        info = resolve_repo(Path(args.repo) if args.repo else Path.cwd())
+        plan = plan_init(info, env, hook=not args.no_hook)
+        if args.dry_run:
+            if args.json:
+                print(json.dumps({**plan.to_dict(), "dry_run": True}, indent=2, sort_keys=True))
+            else:
+                print(render_init(plan, dry_run=True, left=(), status=None))
+            return 0
+        result = apply_init(info, env, plan)
+        status = collect_status(info, env)
+        left = _left_to_do(status)
+        if args.json:
+            payload = {**result.to_dict(), "dry_run": False, "left": [item.to_dict() for item in left]}
+            payload["protection"] = status.protection
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            print(render_init(result, dry_run=False, left=left, status=status))
+        return 0
+
+    return _run("init", body)
 
 
 def cmd_status(args: argparse.Namespace) -> int:
