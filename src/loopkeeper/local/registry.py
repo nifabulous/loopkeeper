@@ -7,7 +7,10 @@ import hashlib
 import json
 import os
 import re
+import secrets
+import shutil
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +19,7 @@ from ..errors import ConfigError, TrustError
 from .git import run_git
 from .locks import metadata_lock
 from .paths import atomic_write_text, dump_json, load_json_strict, reject_inside_work_tree, state_dir
+from .runs import RUN_ID_RE
 
 REGISTRY_SCHEMA = 1
 _ENTRY_KEYS = frozenset({"path", "slug", "added_at"})
@@ -32,6 +36,15 @@ class RepoInfo:
     repo_id: str
     slug: str
     main_root: Path | None = None
+
+
+@dataclass(frozen=True)
+class RemoveResult:
+    repo_id: str
+    unregistered: bool
+    purged: bool
+    state_path: Path
+    run_count: int
 
 
 def utc_now() -> str:
@@ -109,13 +122,76 @@ def register(state: Path, info: RepoInfo) -> dict[str, str]:
 
 def unregister(state: Path, repo_id: str) -> bool:
     """Remove *repo_id* from the registry. Run records are kept."""
+    return remove_repo(state, repo_id, purge=False).unregistered
+
+
+def _repo_state_path(state: Path, repo_id: str) -> Path:
+    if not _REPO_ID_RE.fullmatch(repo_id):
+        raise ConfigError(f"not a repository ID: {repo_id!r}")
+    root = state / "repos"
+    if root.is_symlink():
+        raise ConfigError(f"repository state root must not be a symlink: {root}")
+    if root.exists() and not root.is_dir():
+        raise ConfigError(f"repository state root is not a directory: {root}")
+    path = root / repo_id
+    if path.is_symlink():
+        raise ConfigError(f"repository state must not be a symlink: {path}")
+    if path.exists() and not path.is_dir():
+        raise ConfigError(f"repository state is not a directory: {path}")
+    return path
+
+
+def _purge_tombstone(root: Path, repo_id: str) -> Path:
+    for _ in range(100):
+        candidate = root / f".{repo_id}.purge.{os.getpid()}.{secrets.token_hex(4)}"
+        if not candidate.exists() and not candidate.is_symlink():
+            return candidate
+    raise ConfigError(f"could not create a purge tombstone under {root}")
+
+
+def _run_count(path: Path) -> int:
+    runs = path / "runs"
+    if runs.is_symlink():
+        raise ConfigError(f"run state must not be a symlink: {runs}")
+    if not runs.exists():
+        return 0
+    if not runs.is_dir():
+        raise ConfigError(f"run state is not a directory: {runs}")
+    return sum(1 for child in runs.iterdir() if child.is_dir() and not child.is_symlink() and RUN_ID_RE.fullmatch(child.name))
+
+
+def remove_repo(
+    state: Path, repo_id: str, *, purge: bool, before_purge: Callable[[int], None] | None = None
+) -> RemoveResult:
+    """Unregister a repository, optionally deleting its private state.
+
+    Purge is a two-phase operation: rename the validated repository directory
+    to a private tombstone, persist the registry change, then remove the
+    tombstone. A registry write failure restores the original directory.
+    """
+    path = _repo_state_path(state, repo_id)
     with metadata_lock(state):
         repos = load_registry(state)
         if repo_id not in repos:
-            return False
+            return RemoveResult(repo_id, False, False, path, 0)
+        tombstone: Path | None = None
+        run_count = _run_count(path) if purge and path.exists() else 0
+        if purge and before_purge is not None:
+            before_purge(run_count)
+        if purge and path.exists():
+            root = path.parent
+            tombstone = _purge_tombstone(root, repo_id)
+            os.replace(path, tombstone)
         del repos[repo_id]
-        _save_registry(state, repos)
-        return True
+        try:
+            _save_registry(state, repos)
+        except BaseException:
+            if tombstone is not None:
+                os.replace(tombstone, path)
+            raise
+        if tombstone is not None:
+            shutil.rmtree(tombstone)
+        return RemoveResult(repo_id, True, purge, path, run_count)
 
 
 def add_repos_arguments(parser: argparse.ArgumentParser) -> None:
@@ -124,8 +200,10 @@ def add_repos_arguments(parser: argparse.ArgumentParser) -> None:
     list_p.add_argument("--json", action="store_true", help="print JSON")
     add_p = sub.add_parser("add", help="register a repository")
     add_p.add_argument("--repo", default=None, help="path inside the repository (default: current directory)")
-    remove_p = sub.add_parser("remove", help="unregister a repository; its run records are kept")
+    remove_p = sub.add_parser("remove", help="unregister a repository; optionally purge its local state")
     remove_p.add_argument("repo_id", help="repository ID from `loopkeeper repos list`")
+    remove_p.add_argument("--purge", action="store_true", help="delete this repository's local state")
+    remove_p.add_argument("--yes", action="store_true", help="confirm the destructive --purge operation")
 
 
 def cmd_repos(args: argparse.Namespace) -> int:
@@ -155,7 +233,22 @@ def _repos(args: argparse.Namespace) -> int:
         return 0
     if not _REPO_ID_RE.match(args.repo_id):
         raise ConfigError(f"not a repository ID: {args.repo_id!r}")
-    if not unregister(state, args.repo_id):
+    purge = bool(getattr(args, "purge", False))
+    confirmed = bool(getattr(args, "yes", False))
+    if purge and not confirmed:
+        raise ConfigError("--purge requires --yes")
+    if confirmed and not purge:
+        raise ConfigError("--yes is only valid with --purge")
+    result = remove_repo(
+        state,
+        args.repo_id,
+        purge=purge,
+        before_purge=(lambda count: print(f"purging {args.repo_id}: {count} run(s)", flush=True)) if purge else None,
+    )
+    if not result.unregistered:
         raise ConfigError(f"repository {args.repo_id} is not registered")
-    print(f"removed {args.repo_id}; run records kept under {state / 'repos' / args.repo_id}")
+    if result.purged:
+        print(f"removed {args.repo_id}; purged {result.run_count} run(s) and local state")
+    else:
+        print(f"removed {args.repo_id}; run records kept under {state / 'repos' / args.repo_id}")
     return 0

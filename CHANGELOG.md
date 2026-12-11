@@ -14,6 +14,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `.env`), and records each run under the local state directory. `--fail-on-p1`
   and `--fail-on-p2` exit 5 when the gate fails.
 - `loopkeeper repos list|add|remove` for the repositories local review knows.
+- `loopkeeper findings mark|list` for human-only annotations on completed local
+  review findings. Dispositions are stored separately and never change prompt
+  memory, history, arbitration, cache reuse, or the pre-push gate.
+- `loopkeeper repos remove REPO_ID --purge --yes` for an explicit,
+  repository-scoped deletion of local review state. The ordinary remove command
+  continues to unregister the repository while retaining its run records.
 - `loopkeeper hooks install` installs a managed `pre-push` shim into the
   repository's active hooks directory. It respects `core.hooksPath`, preserves
   a custom hook unless `--force`, and never follows or replaces a symlinked one.

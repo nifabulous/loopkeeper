@@ -78,6 +78,43 @@ For a generic CI consumer, install the exact package release (`loopkeeper==0.1.1
 from a trusted package index and run `examples/ci/generic-review.sh` or
 `examples/ci/generic-triage.sh` with a caller-attested manifest.
 
+## Local review
+
+Install the released package in the consumer environment, then run
+`loopkeeper init` and commit the starter policy and context files yourself.
+`loopkeeper local-review` records reviews outside the work tree, and the
+installed pre-push hook checks every pushed ref. A failed gate exits `5`.
+
+Finding annotations are intentionally separate from review authority. To record
+one, select a finding from a completed run:
+
+```text
+loopkeeper findings mark --repo PATH --run RUN_ID --finding FINDING_ID \
+  --as fixed|accepted-risk|false-positive [--file FILE --category CATEGORY] \
+  [--note TEXT]
+loopkeeper findings list --repo PATH --json
+```
+
+Annotations are for human context only. They do not close findings, change
+review memory, alter history, or affect the arbiter or push gate. If a finding
+ID appears more than once in a run, provide both `--file` and `--category`.
+
+Removing a repository normally unregisters it while retaining its local runs:
+
+```text
+loopkeeper repos remove REPO_ID
+```
+
+To delete that repository's local state, use the explicit confirmation pair:
+
+```text
+loopkeeper repos remove REPO_ID --purge --yes
+```
+
+Purge is repository-scoped and cannot be combined with an unchecked or partial
+confirmation. It does not remove the repository checkout, Git history, user
+configuration, or trust keys.
+
 ## Issue triage
 
 The issue examples follow the same split. The read-only caller uses the

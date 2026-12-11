@@ -462,6 +462,12 @@ def _cmd_repos(args: argparse.Namespace) -> int:
     return cmd_repos(args)
 
 
+def _cmd_findings(args: argparse.Namespace) -> int:
+    from .local.dispositions import cmd_findings
+
+    return cmd_findings(args)
+
+
 def _cmd_hooks(args: argparse.Namespace) -> int:
     from .local.hooks import cmd_hooks
 
@@ -832,6 +838,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_local_review_arguments(local_review_p)
     repos_p = subparsers.add_parser("repos", help="list, add or remove repositories known to local review")
     add_repos_arguments(repos_p)
+    from .local.dispositions import add_findings_arguments
+
+    findings_p = subparsers.add_parser("findings", help="list or annotate local-review findings")
+    add_findings_arguments(findings_p)
     hooks_p = subparsers.add_parser("hooks", help="install the pre-push hook, or run its gate")
     add_hooks_arguments(hooks_p)
     init_p = subparsers.add_parser("init", help="set up local review in this repository (never commits or pushes)")
@@ -853,6 +863,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "arbitrate": _cmd_arbitrate,
     "local-review": _cmd_local_review,
     "repos": _cmd_repos,
+    "findings": _cmd_findings,
     "hooks": _cmd_hooks,
     "init": _cmd_init,
     "status": _cmd_status,
