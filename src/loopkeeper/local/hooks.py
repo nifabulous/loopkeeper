@@ -120,7 +120,13 @@ def read_existing_hook(path: Path) -> str:
 # ``;``, ``&&``, ``||``, ``!`` or ``(``. A comment, or the words inside ``echo "..."``, do not run it.
 # This reads the text; it cannot know what the shell would do (a mention after a ``;`` inside a quoted
 # string would pass), so ``status`` calls such a hook ``ok`` only as far as it can be read.
-_RUNS_LOOPKEEPER_RE = re.compile(r"(?:^|[;&|(!]|\bexec\b|\bthen\b|\bdo\b|\belse\b)\s*(?:\S*/)?loopkeeper\s+hooks\s+pre-push\b")
+# A launcher may sit in front of the command (``env``, ``uvx``, ``uv run``, ``npx``, ``pipx run``,
+# ``poetry run``, ``python -m``), and the program may be a variable (``"$LOOPKEEPER_BIN"``).
+_LAUNCHER = r"(?:(?:\S*/)?env\s+(?:\w+=\S*\s+)*|uvx\s+|uv\s+run\s+|npx\s+|pipx\s+run\s+|poetry\s+run\s+|(?:\S*/)?python3?\s+-m\s+)?"
+_PROGRAM = r"(?:(?:\S*/)?loopkeeper|[\"']?\$\{?\w+\}?[\"']?)"
+_RUNS_LOOPKEEPER_RE = re.compile(
+    r"(?:^|[;&|(!]|\bexec\b|\bthen\b|\bdo\b|\belse\b)\s*" + _LAUNCHER + _PROGRAM + r"\s+hooks\s+pre-push\b"
+)
 
 
 def runs_loopkeeper(text: str) -> bool:

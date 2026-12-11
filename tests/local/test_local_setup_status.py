@@ -218,6 +218,12 @@ def _write_hook(repo: Path, text: str, mode: int = 0o755) -> None:
         'loopkeeper hooks pre-push "$@" || exit 1',
         'if ! loopkeeper hooks pre-push "$@"; then\n  exit 1\nfi',
         'echo custom; /usr/local/bin/loopkeeper hooks pre-push "$@"',
+        '/usr/bin/env loopkeeper hooks pre-push "$@"',
+        'env LOOPKEEPER_DEBUG=1 loopkeeper hooks pre-push "$@"',
+        'uvx loopkeeper hooks pre-push "$@"',
+        'uv run loopkeeper hooks pre-push "$@"',
+        'exec python3 -m loopkeeper hooks pre-push "$@"',
+        'exec "$LOOPKEEPER_BIN" hooks pre-push "$@"',
     ],
 )
 def test_a_custom_hook_that_chains_to_loopkeeper_counts(repo, capsys, body):
@@ -234,6 +240,8 @@ def test_a_custom_hook_that_chains_to_loopkeeper_counts(repo, capsys, body):
         "# if ! loopkeeper hooks pre-push; then exit 1; fi\nexit 0",
         'echo "loopkeeper hooks pre-push is disabled"\nexit 0',
         "printf 'loopkeeper hooks pre-push'\nexit 0",
+        'echo "uvx loopkeeper hooks pre-push"\nexit 0',
+        'echo "$LOOPKEEPER_BIN" hooks pre-push\nexit 0',
     ],
 )
 def test_a_hook_that_only_mentions_loopkeeper_is_not_protection(repo, capsys, body):

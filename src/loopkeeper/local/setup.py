@@ -453,7 +453,13 @@ def _hook_step(root: Path) -> Step:
         return Step("hook", "preserve", f"{target} cannot be read ({exc.__class__.__name__})")
     if is_managed_hook(text):
         if text != read_resource_text(SHIM_RESOURCE):
-            return Step("hook", "update", str(target))
+            # The marker lines make a hook "managed", but a developer may have added checks below them.
+            return Step(
+                "hook",
+                "preserve",
+                f"{target} is a managed hook with changes of its own and is left as it is; "
+                "`loopkeeper hooks install` replaces it with the current one",
+            )
         if not os.access(target, os.X_OK):
             return Step("hook", "update", f"{target} is not executable, so git skips it")
         return Step("hook", "present", str(target))

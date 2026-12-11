@@ -147,14 +147,33 @@ def test_init_never_follows_or_replaces_a_symlinked_hook(tmp_path, isolated_env,
     assert hook.is_symlink() and shared.read_text(encoding="utf-8") == "#!/bin/sh\necho shared\n"
 
 
-def test_init_updates_an_older_managed_hook(tmp_path, isolated_env, capsys):
+def test_init_never_overwrites_a_managed_hook_that_has_changes_of_its_own(tmp_path, isolated_env, capsys):
+    # The two marker lines make a hook "managed", but a developer may have added checks below them.
     root = _plain_repo(tmp_path)
     hook = root / ".git" / "hooks" / "pre-push"
-    hook.write_text("#!/usr/bin/env bash\n# loopkeeper-managed-pre-push\necho old shim\n", encoding="utf-8")
-    hook.chmod(0o755)  # executable, so only its old text is what needs updating
-    result = _init(root, capsys)
-    assert next(step for step in result["steps"] if step["item"] == "hook")["action"] == "update"
-    assert hook.read_text(encoding="utf-8") == read_resource_text("local/pre-push.sh")
+    edited = '#!/usr/bin/env bash\n# loopkeeper-managed-pre-push\necho "MY OWN CHECK"\nexec loopkeeper hooks pre-push "$@"\n'
+    hook.write_text(edited, encoding="utf-8")
+    hook.chmod(0o755)
+    step = next(step for step in _init(root, capsys)["steps"] if step["item"] == "hook")
+    assert step["action"] == "preserve" and "changes of its own" in step["detail"] and "hooks install" in step["detail"]
+    assert hook.read_text(encoding="utf-8") == edited
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        '/usr/bin/env loopkeeper hooks pre-push "$@"',
+        'uvx loopkeeper hooks pre-push "$@"',
+        'exec python3 -m loopkeeper hooks pre-push "$@"',
+    ],
+)
+def test_init_treats_a_wrapped_invocation_as_already_running_loopkeeper(tmp_path, isolated_env, capsys, command):
+    root = _plain_repo(tmp_path)
+    hook = root / ".git" / "hooks" / "pre-push"
+    hook.write_text(f"#!/bin/sh\n{command}\n", encoding="utf-8")
+    hook.chmod(0o755)
+    step = next(step for step in _init(root, capsys)["steps"] if step["item"] == "hook")
+    assert step["action"] == "present" and "already runs" in step["detail"]
 
 
 def test_no_hook_skips_the_hook_only(tmp_path, isolated_env, capsys):

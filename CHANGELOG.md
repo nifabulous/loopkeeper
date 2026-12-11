@@ -35,8 +35,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `loopkeeper init` sets up local review in the current repository: it creates
   `.github/codex/review-policy.md` and `.github/codex/context-files.txt` from the
   packaged starters when they are missing (never overwriting, never writing
-  through a symlinked folder), installs the managed pre-push hook (a custom hook
-  is left as it is and the command says how to chain it), registers the
+  through a symlinked folder), installs the managed pre-push hook (a custom hook,
+  or a managed one with changes of its own, is left as it is and the command says
+  how to chain it or that `loopkeeper hooks install` replaces it), registers the
   repository, and prints what is left to do. It never stages, commits, switches
   branch or pushes. The starter files take effect only after you commit them and
   merge them into the base branch, because reviews read them from the merge
