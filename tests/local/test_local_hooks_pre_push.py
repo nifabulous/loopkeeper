@@ -198,8 +198,13 @@ def test_grafts_are_ignored_and_git_errors_stay_readable(repo):
 # --- the cache check (7.7) ----------------------------------------------------
 
 
+FINGERPRINT = "sha256:" + "a" * 64
+
+
 def _record(**overrides):
     record = {
+        "schema": 2,
+        "config": {"fingerprint": FINGERPRINT},
         "head_sha": "h",
         "tree_sha": "t",
         "base_ref": "main",
@@ -218,7 +223,7 @@ BASE = ExpectedBase(ref="main", merge_base="m")
 
 
 def test_passing_record_matches_exact_head_only():
-    assert passing_record([_record()], head_sha="h", tree_sha="t", base=BASE, allow_p2=False)
+    assert passing_record([_record()], head_sha="h", tree_sha="t", base=BASE, allow_p2=False, config_fingerprint=FINGERPRINT)
 
 
 @pytest.mark.parametrize(
@@ -239,13 +244,13 @@ def test_passing_record_matches_exact_head_only():
     ],
 )
 def test_passing_record_rejects_each_mismatch(override):
-    assert passing_record([_record(**override)], head_sha="h", tree_sha="t", base=BASE, allow_p2=False) is None
+    assert passing_record([_record(**override)], head_sha="h", tree_sha="t", base=BASE, allow_p2=False, config_fingerprint=FINGERPRINT) is None
 
 
 def test_passing_record_allows_p2_only_when_asked():
     record = _record(counts={"p1": 0, "p2": 2})
-    assert passing_record([record], head_sha="h", tree_sha="t", base=BASE, allow_p2=False) is None
-    assert passing_record([record], head_sha="h", tree_sha="t", base=BASE, allow_p2=True) is record
+    assert passing_record([record], head_sha="h", tree_sha="t", base=BASE, allow_p2=False, config_fingerprint=FINGERPRINT) is None
+    assert passing_record([record], head_sha="h", tree_sha="t", base=BASE, allow_p2=True, config_fingerprint=FINGERPRINT) is record
 
 
 # --- gate decisions -----------------------------------------------------------
@@ -357,7 +362,7 @@ def test_cli_run_with_short_base_name_is_reused(repo, model_env, fake_model):
 
 def test_base_spelling_does_not_split_the_cache_key():
     record = _record(base_ref="origin/main")
-    assert passing_record([record], head_sha="h", tree_sha="t", base=BASE, allow_p2=False) is record
+    assert passing_record([record], head_sha="h", tree_sha="t", base=BASE, allow_p2=False, config_fingerprint=FINGERPRINT) is record
 
 
 def test_branch_mode_run_is_not_reused(repo, model_env, fake_model):

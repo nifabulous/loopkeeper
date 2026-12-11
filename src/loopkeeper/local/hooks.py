@@ -22,6 +22,7 @@ from typing import BinaryIO
 
 from ..artifacts import read_resource_text
 from ..errors import ConfigError, TrustError
+from .config_identity import current_fingerprint
 from .git import hook_git_env, locate_hook_repo, run_git
 from .paths import reject_inside_work_tree, state_dir
 from .registry import resolve_repo
@@ -360,6 +361,14 @@ def _same_review_target(record: Mapping[str, object], head_sha: str, tree_sha: s
     )
 
 
+def record_fingerprint(record: Mapping[str, object]) -> str | None:
+    """The configuration fingerprint a run record carries; None for a version 1 record, which has none."""
+    config = record.get("config")
+    if record.get("schema") == 2 and isinstance(config, Mapping) and isinstance(config.get("fingerprint"), str):
+        return str(config["fingerprint"])
+    return None
+
+
 def passing_record(
     records: Sequence[Mapping[str, object]],
     *,
@@ -367,8 +376,31 @@ def passing_record(
     tree_sha: str,
     base: ExpectedBase,
     allow_p2: bool,
+    config_fingerprint: str | None,
 ) -> Mapping[str, object] | None:
-    """The newest completed review of this exact commit, if it lets the commit through (spec 7.7).
+    """The newest review of this exact commit that lets it through and was made with the current configuration.
+
+    *config_fingerprint* is the fingerprint the review about to run would have
+    (``config_identity.current_fingerprint``). A review made with another
+    configuration, or a version 1 record, which records none, never satisfies it,
+    and neither does an unknown current configuration (``None``): a passing review
+    by model A cannot authorize a push that requires model B (PRD 3.1 FR-03).
+    """
+    record = newest_passing_record(records, head_sha=head_sha, tree_sha=tree_sha, base=base, allow_p2=allow_p2)
+    if record is None or config_fingerprint is None or record_fingerprint(record) != config_fingerprint:
+        return None
+    return record
+
+
+def newest_passing_record(
+    records: Sequence[Mapping[str, object]],
+    *,
+    head_sha: str,
+    tree_sha: str,
+    base: ExpectedBase,
+    allow_p2: bool,
+) -> Mapping[str, object] | None:
+    """The newest completed review of this exact commit, if it lets the commit through (spec 7.7), whatever its configuration.
 
     Only the newest review counts: an older clean review never outweighs a newer
     one that found a P1 or was invalid. Runs that failed before the model
@@ -447,6 +479,7 @@ def _gate_ref(
     allow_p2: bool,
     review: ReviewRunner,
     branch: str | None = None,
+    config_fingerprint: str | None = None,
 ) -> bool:
     short = commit[:7]
     on_remote = already_on_remote(root, commit, exempt)
@@ -466,9 +499,18 @@ def _gate_ref(
         _say(f"{short} has no changes against {base.ref}; nothing to review.")
         return True
     records = list_runs(state, repo_id)
-    if passing_record(records, head_sha=commit, tree_sha=tree, base=base, allow_p2=allow_p2):
+    if passing_record(
+        records, head_sha=commit, tree_sha=tree, base=base, allow_p2=allow_p2, config_fingerprint=config_fingerprint
+    ):
         _say(f"local Loopkeeper review already passed for {short} (base {base.ref}).")
         return True
+    if config_fingerprint is not None and newest_passing_record(
+        records, head_sha=commit, tree_sha=tree, base=base, allow_p2=allow_p2
+    ):
+        _say(
+            f"a local Loopkeeper review of {short} passed, but with another model or settings "
+            "(or before this version recorded them); reviewing again."
+        )
     seen = {record.get("run_id") for record in records}
     _say(f"running local Loopkeeper review for {short} against {base.ref}...")
     gate = "--fail-on-p1" if allow_p2 else "--fail-on-p2"
@@ -491,7 +533,9 @@ def _gate_ref(
         ]
     )
     records = list_runs(state, repo_id)
-    if passing_record(records, head_sha=commit, tree_sha=tree, base=base, allow_p2=allow_p2):
+    if passing_record(
+        records, head_sha=commit, tree_sha=tree, base=base, allow_p2=allow_p2, config_fingerprint=config_fingerprint
+    ):
         return True
     new_runs = [record for record in records if record.get("run_id") not in seen]
     reason = _why_not_passing(new_runs, commit, tree, base)
@@ -558,6 +602,7 @@ def run_pre_push(
                 return 1
     state = reject_inside_work_tree(state_dir(env), info.root, "state directory")
     allow_p2 = env.get("ALLOW_P2_PUSH") == "1"
+    config_fingerprint = current_fingerprint(env, info.root)
     exempt = exempt_remote(info.root, remote)
     for push, commit in commits:
         if push.is_deletion:
@@ -582,6 +627,7 @@ def run_pre_push(
             allow_p2=allow_p2,
             review=review,
             branch=push_branch(push),
+            config_fingerprint=config_fingerprint,
         ):
             return 1
     return 0

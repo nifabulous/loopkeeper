@@ -30,6 +30,12 @@ MAX_OPEN_FINDINGS_BYTES = 16_000
 # large diff can never starve it.
 METADATA_FLOOR_BYTES = 16_000
 
+# The version of what the model is told and asked to return (the instructions' fixed text and the output
+# contract). It is part of a run's configuration identity, so a review made under another protocol is not
+# reused by the pre-push hook. Bump it, and the hash in tests/unit/test_prompt_protocol.py, when that text
+# changes in a way that can change what a review reports.
+REVIEW_PROTOCOL = 1
+
 OPEN_FINDINGS_LABEL = "open-findings"
 # Fixed trusted wording, rendered only when open findings are sent, so a prompt without
 # them is unchanged.

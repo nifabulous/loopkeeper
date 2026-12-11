@@ -11,7 +11,10 @@ from pathlib import Path
 from ..errors import ConfigError
 from .paths import atomic_write_text, dump_json, ensure_private_dir, load_json_strict
 
-RUN_SCHEMA = 1
+# Run record versions this Loopkeeper reads. Version 1 records have no ``config``; they stay readable
+# and are never rewritten (PRD 3.1 FR-03). Every new record is version 2.
+RUN_SCHEMA = 2
+SUPPORTED_RUN_SCHEMAS = (1, 2)
 # A run that failed after the model replied: unlike "error", it may hide a review
 # that found problems, so it is never passed over (spec 7.7).
 STATUS_ERROR_AFTER_REPLY = "error-after-reply"
@@ -41,6 +44,8 @@ RUN_FIELDS = (
     "exit_code",
     "error",
 )
+# Version 2 adds the effective review configuration and its fingerprint (``config_identity``).
+RUN_FIELDS_V2 = (*RUN_FIELDS, "config")
 TRIGGERS = ("cli", "hook", "dashboard")
 MODES = ("branch", "staged", "committed")
 MAX_ERROR_BYTES = 512
@@ -101,19 +106,51 @@ def create_run_dir(state: Path, repo_id: str) -> tuple[str, Path]:
     raise ConfigError(f"could not create a new run directory under {root}")
 
 
+def run_fields(schema: object) -> tuple[str, ...]:
+    """The fields a run record of this version has; ``ValueError`` for a version this Loopkeeper does not know."""
+    if schema == 1:
+        return RUN_FIELDS
+    if schema == 2:
+        return RUN_FIELDS_V2
+    raise ValueError(f"run record version {schema!r} is not one of {SUPPORTED_RUN_SCHEMAS}")
+
+
 def write_run_record(run_dir: Path, record: Mapping[str, object]) -> None:
-    """Write ``run.json`` last and atomically; its presence marks the run complete."""
-    missing = [name for name in RUN_FIELDS if name not in record]
-    extra = sorted(set(record) - set(RUN_FIELDS))
+    """Write ``run.json`` last and atomically; its presence marks the run complete.
+
+    Loopkeeper writes version 2 (``RUN_SCHEMA``). Version 1 is accepted for fixtures only.
+    """
+    expected = run_fields(record.get("schema"))
+    missing = [name for name in expected if name not in record]
+    extra = sorted(set(record) - set(expected))
     if missing or extra:
         raise ValueError(f"run record fields wrong: missing {missing}, unexpected {extra}")
+    if record["schema"] == 2:  # never write a record that read_run_record would call corrupt
+        from .config_identity import check_config_record
+
+        check_config_record(record["config"])
     atomic_write_text(run_dir / "run.json", dump_json(dict(record)))
 
 
 def read_run_record(path: Path) -> dict[str, object]:
+    """Read ``run.json`` of version 1 or 2; a version this Loopkeeper does not know, or a record whose
+    fields or ``config`` are wrong, is an error naming the file."""
     data = load_json_strict(path, "run record")
-    if not isinstance(data, dict) or data.get("schema") != RUN_SCHEMA or set(data) != set(RUN_FIELDS):
+    schema = data.get("schema") if isinstance(data, dict) else None
+    if type(schema) is int and schema not in SUPPORTED_RUN_SCHEMAS:  # noqa: E721 - a bool is not a version
+        raise ConfigError(
+            f"unsupported run record version {schema} (this Loopkeeper reads versions "
+            f"{', '.join(str(v) for v in SUPPORTED_RUN_SCHEMAS)}; upgrade it): {path}"
+        )
+    if type(schema) is not int or set(data) != set(run_fields(schema)):  # noqa: E721
         raise ConfigError(f"run record is corrupt (unexpected fields or schema): {path}")
+    if schema == 2:
+        from .config_identity import check_config_record
+
+        try:
+            check_config_record(data["config"])
+        except ValueError as exc:
+            raise ConfigError(f"run record is corrupt ({exc}): {path}") from None
     return data
 
 
