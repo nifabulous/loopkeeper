@@ -20,7 +20,7 @@ from pathlib import Path
 
 from ..artifacts import read_resource_text
 from ..errors import ConfigError, TrustError
-from .config_identity import config_file_url_secrets, effective_api_url, url_secrets
+from .config_identity import config_file_url_secrets, effective_api_url, url_secrets, without_url_userinfo
 from .credentials import resolve_local_settings
 from .git import run_git
 from .hooks import (
@@ -291,7 +291,7 @@ def _credentials_item(root: Path, env: Mapping[str, str], secrets: list[str | No
                 f"model {local.model} is bound but there is no API key",
                 'set LOOPKEEPER_API_KEY, or "api_key_file" in the local config',
             )
-        url = effective_api_url(local.settings.api_style, local.settings.api_base_url)
+        url = without_url_userinfo(effective_api_url(local.settings.api_style, local.settings.api_base_url))
     except (ConfigError, TrustError, ValueError) as exc:
         return Item("credentials", MISSING, redact_error(exc, secrets), "fix the setting, then run `loopkeeper status` again")
     return Item("credentials", OK, f"model {local.model}, API key from {local.api_key_source}, endpoint {url}")

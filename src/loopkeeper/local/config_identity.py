@@ -62,6 +62,26 @@ def effective_api_url(api_style: str, api_base_url: str | None) -> str:
     return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path.rstrip("/"), "", ""))
 
 
+def without_url_userinfo(url: str) -> str:
+    """Return ``url`` with any username and password removed from its authority.
+
+    This is deliberately a URL-aware operation rather than generic text redaction: endpoint
+    display must never expose URL credentials, while the endpoint itself remains readable.
+    """
+    parts = urllib.parse.urlsplit(url)
+    if "@" not in parts.netloc:
+        return url
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    try:
+        port = parts.port
+    except ValueError:
+        raise ConfigError("API base URL has an invalid port") from None
+    netloc = host if port is None else f"{host}:{port}"
+    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
 _MIN_PART = 4  # a shorter user name or password would garble the text around it more than it would hide
 
 

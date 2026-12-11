@@ -15,6 +15,7 @@ from loopkeeper.local.config_identity import (
     fingerprint,
     review_configuration,
     url_secrets,
+    without_url_userinfo,
 )
 from loopkeeper.errors import ConfigError
 from loopkeeper.model_binding import Settings
@@ -87,6 +88,18 @@ def test_url_secrets_are_the_user_info_in_every_form():
     assert url_secrets(None) == () and url_secrets("https://example.com/v1") == ()
     secrets = url_secrets("https://us%40er:p%3Ass@example.com/v1")
     assert {"us%40er:p%3Ass", "us@er:p:ss", "p%3Ass", "p:ss", "us%40er", "us@er"} <= set(secrets)
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://user:password@example.com/v1", "https://example.com/v1"),
+        ("https://user:password@[::1]:8443/v1", "https://[::1]:8443/v1"),
+        ("https://example.com/v1", "https://example.com/v1"),
+    ],
+)
+def test_without_url_userinfo_removes_credentials_without_generic_redaction(url, expected):
+    assert without_url_userinfo(url) == expected
 
 
 # --- the fingerprint -----------------------------------------------------------
