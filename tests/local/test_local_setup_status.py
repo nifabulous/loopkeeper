@@ -224,6 +224,11 @@ def _write_hook(repo: Path, text: str, mode: int = 0o755) -> None:
         'uv run loopkeeper hooks pre-push "$@"',
         'exec python3 -m loopkeeper hooks pre-push "$@"',
         'exec "$LOOPKEEPER_BIN" hooks pre-push "$@"',
+        '"$LOOPKEEPER_BIN" hooks pre-push "$@"',
+        '${LOOPKEEPER_BIN} hooks pre-push "$@"',
+        '"/usr/local/bin/loopkeeper" hooks pre-push "$@"',
+        "'/usr/local/bin/loopkeeper' hooks pre-push \"$@\"",
+        '"$HOME/bin/loopkeeper" hooks pre-push "$@"',
     ],
 )
 def test_a_custom_hook_that_chains_to_loopkeeper_counts(repo, capsys, body):
@@ -242,6 +247,13 @@ def test_a_custom_hook_that_chains_to_loopkeeper_counts(repo, capsys, body):
         "printf 'loopkeeper hooks pre-push'\nexit 0",
         'echo "uvx loopkeeper hooks pre-push"\nexit 0',
         'echo "$LOOPKEEPER_BIN" hooks pre-push\nexit 0',
+        # one quoted word is one command name: the shell runs a program called "loopkeeper hooks pre-push"
+        '"loopkeeper hooks pre-push"\nexit 0',
+        '"/usr/bin/loopkeeper hooks pre-push"\nexit 0',
+        '"$LOOPKEEPER_BIN hooks pre-push"\nexit 0',
+        "'$LOOPKEEPER_BIN hooks pre-push'\nexit 0",
+        'exec "/usr/local/bin/loopkeeper hooks pre-push"\nexit 0',
+        'exec "$HOME/bin/loopkeeper hooks pre-push"\nexit 0',
     ],
 )
 def test_a_hook_that_only_mentions_loopkeeper_is_not_protection(repo, capsys, body):

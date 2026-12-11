@@ -122,8 +122,14 @@ def read_existing_hook(path: Path) -> str:
 # string would pass), so ``status`` calls such a hook ``ok`` only as far as it can be read.
 # A launcher may sit in front of the command (``env``, ``uvx``, ``uv run``, ``npx``, ``pipx run``,
 # ``poetry run``, ``python -m``), and the program may be a variable (``"$LOOPKEEPER_BIN"``).
-_LAUNCHER = r"(?:(?:\S*/)?env\s+(?:\w+=\S*\s+)*|uvx\s+|uv\s+run\s+|npx\s+|pipx\s+run\s+|poetry\s+run\s+|(?:\S*/)?python3?\s+-m\s+)?"
-_PROGRAM = r"(?:(?:\S*/)?loopkeeper|[\"']?\$\{?\w+\}?[\"']?)"
+# A directory prefix holds no quote, so a quote can only wrap the whole program word: ``"loopkeeper hooks pre-push"``
+# is one command name to the shell (not a run), while ``"$LOOPKEEPER_BIN" hooks pre-push`` is a run.
+_DIR = r"(?:[^\s\"'`;&|()<>]*/)?"
+_VAR = r"\$(?:\w+|\{\w+\})"
+_LAUNCHER = (
+    rf"(?:{_DIR}env\s+(?:\w+=\S*\s+)*|uvx\s+|uv\s+run\s+|npx\s+|pipx\s+run\s+|poetry\s+run\s+|{_DIR}python3?\s+-m\s+)?"
+)
+_PROGRAM = rf"(?:{_DIR}loopkeeper|{_VAR}|\"{_DIR}loopkeeper\"|\"{_VAR}\"|'{_DIR}loopkeeper')"
 _RUNS_LOOPKEEPER_RE = re.compile(
     r"(?:^|[;&|(!]|\bexec\b|\bthen\b|\bdo\b|\belse\b)\s*" + _LAUNCHER + _PROGRAM + r"\s+hooks\s+pre-push\b"
 )
