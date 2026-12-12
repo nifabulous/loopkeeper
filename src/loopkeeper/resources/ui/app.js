@@ -1,26 +1,373 @@
 (() => {
+  'use strict';
+
   const token = window.location.hash.slice(1);
   let csrf = '';
+  let renderSequence = 0;
+  const app = document.getElementById('app');
+  const readyIndicator = document.getElementById('ready-indicator');
+  const readyLabel = document.getElementById('ready-label');
+
   window.history.replaceState(null, '', window.location.pathname + window.location.search);
 
-  const headers = () => ({'X-Loopkeeper-Token': token});
-  fetch('/api/v1/bootstrap', {headers: headers()})
-    .then(response => response.ok ? response.json() : Promise.reject(new Error('dashboard bootstrap failed')))
-    .then(data => {
-      csrf = data.csrf;
-      return fetch('/api/v1/health', {headers: headers()});
-    })
-    .then(response => response.json())
-    .then(data => {
-      document.documentElement.dataset.loopkeeperReady = data.status === 'ok' ? 'true' : 'false';
-    })
-    .catch(() => {
-      document.documentElement.dataset.loopkeeperReady = 'false';
-    });
-
-  window.loopkeeperRequest = (path, options = {}) => {
-    const request = {...options, headers: {...headers(), ...(options.headers || {})}};
-    if (request.method && request.method !== 'GET') request.headers['X-Loopkeeper-CSRF'] = csrf;
-    return fetch(path, request);
+  const request = (path, options = {}) => {
+    const headers = new Headers(options.headers || {});
+    headers.set('X-Loopkeeper-Token', token);
+    if (options.method && options.method.toUpperCase() !== 'GET') headers.set('X-Loopkeeper-CSRF', csrf);
+    return fetch(path, {...options, headers});
   };
+
+  window.loopkeeperRequest = request;
+
+  const value = (item, fallback = 'not available') => {
+    if (item === null || item === undefined || item === '') return fallback;
+    return String(item);
+  };
+
+  const array = (item) => Array.isArray(item) ? item : [];
+
+  const element = (tag, className, content) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (content instanceof Node) node.append(content);
+    else if (content !== undefined) node.textContent = content;
+    return node;
+  };
+
+  const link = (label, query, className = '') => {
+    const anchor = element('a', className, label);
+    anchor.href = `?${query}`;
+    anchor.dataset.route = 'true';
+    return anchor;
+  };
+
+  const pill = (label, kind = 'neutral') => element('span', `pill pill-${kind}`, value(label));
+
+  const kindFor = (status) => {
+    const normalized = String(status || '').toLowerCase().replace(/[^a-z0-9-]/g, '-');
+    if (['active', 'ok', 'current', 'complete', 'clean'].includes(normalized)) return 'ok';
+    if (['waiting-for-merge', 'waiting', 'warn', 'stale-head', 'stale-config'].includes(normalized)) return 'warn';
+    if (['blocked', 'inactive', 'unprotected', 'invalid', 'error'].includes(normalized)) return 'bad';
+    return 'neutral';
+  };
+
+  const shortSha = (sha) => {
+    const text = value(sha);
+    return text === 'not available' ? text : text.slice(0, 12);
+  };
+
+  const requestJson = async (path) => {
+    const response = await request(path);
+    let payload = {};
+    try { payload = await response.json(); } catch (_error) { payload = {}; }
+    if (!response.ok) throw new Error(payload.error || `Dashboard request failed (${response.status})`);
+    return payload;
+  };
+
+  const route = () => {
+    const params = new URLSearchParams(window.location.search);
+    return {
+      screen: params.get('screen') || 'workspace',
+      repo: params.get('repo') || '',
+      branch: params.get('branch') || '',
+      finding: params.get('finding') || ''
+    };
+  };
+
+  const setReady = (state, label) => {
+    readyIndicator.dataset.state = state;
+    readyLabel.textContent = label;
+  };
+
+  const pageHeading = (eyebrow, title, description) => {
+    const heading = element('div', 'page-heading');
+    const copy = element('div');
+    copy.append(element('p', 'eyebrow', eyebrow), element('h1', '', title), element('p', 'lede', description));
+    heading.append(copy);
+    return heading;
+  };
+
+  const card = (className = 'card') => element('article', className);
+  const notice = (message, className = 'notice') => element('div', className, message);
+
+  const linkFor = (label, query, className = '') => {
+    const anchor = element('a', className, label);
+    anchor.href = `?${query}`;
+    anchor.dataset.route = 'true';
+    return anchor;
+  };
+
+  const pillFor = (label, kind = 'neutral') => element('span', `pill pill-${kind}`, value(label));
+
+  const metric = (label, content, kind = 'neutral') => {
+    const node = element('div', 'metric');
+    node.append(element('div', 'metric-label', label));
+    const valueNode = element('div', 'metric-value');
+    if (content instanceof Node) valueNode.append(content); else valueNode.append(pillFor(content, kind));
+    node.append(valueNode);
+    return node;
+  };
+
+  const dataRow = (label, content) => {
+    const row = element('div', 'data-row');
+    row.append(element('div', 'data-label', label));
+    const valueNode = element('div', 'data-value');
+    if (content instanceof Node) valueNode.append(content); else valueNode.textContent = value(content);
+    row.append(valueNode);
+    return row;
+  };
+
+  const backAction = (label, query) => {
+    const actions = element('div', 'heading-actions');
+    actions.append(linkFor(label, query, 'button-secondary'));
+    return actions;
+  };
+
+  const setCurrentNav = (screen) => {
+    document.querySelectorAll('[data-screen]').forEach((item) => {
+      if (item.dataset.screen === screen) item.setAttribute('aria-current', 'page');
+      else item.removeAttribute('aria-current');
+    });
+  };
+
+  const renderWorkspace = async (sequence) => {
+    const data = await requestJson('/api/v1/workspace');
+    if (sequence !== renderSequence) return;
+    app.append(pageHeading('Workspace', 'Your local review workspace', 'Registered repositories and their push protection status.'));
+    if (data.truncated) app.append(notice(`Showing the first ${value(data.repo_limit)} repositories. Open the registry in the CLI for the complete list.`));
+    const repos = array(data.repos);
+    if (!repos.length) {
+      app.append(notice('No repositories are registered yet. Run `loopkeeper init` inside a repository to begin.', 'empty-state'));
+      return;
+    }
+    const grid = element('div', 'card-grid');
+    repos.forEach((repo) => {
+      const item = card('card card-link');
+      item.tabIndex = 0;
+      const header = element('div', 'card-header');
+      header.append(element('h2', '', value(repo.slug)), pillFor(repo.protection, kindFor(repo.protection)));
+      item.append(header, element('p', 'repo-path', value(repo.path)), dataRow('HEAD', shortSha(repo.head_sha)), element('p', 'meta', value(repo.protection_reason)));
+      item.addEventListener('click', () => {
+        window.history.pushState(null, '', `?screen=branches&repo=${encodeURIComponent(repo.repo_id)}`);
+        render();
+      });
+      item.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          window.history.pushState(null, '', `?screen=branches&repo=${encodeURIComponent(repo.repo_id)}`);
+          render();
+        }
+      });
+      grid.append(item);
+    });
+    app.append(grid);
+  };
+
+  const renderBranches = async (routeState, sequence) => {
+    const data = await requestJson(`/api/v1/repos/${encodeURIComponent(routeState.repo)}/branches`);
+    if (sequence !== renderSequence) return;
+    app.append(pageHeading('Repository', 'Branches', 'Every local branch is shown with the review evidence available for its current tip.'));
+    app.append(backAction('Back to workspace', 'screen=workspace'));
+    const branches = array(data.branches);
+    if (!branches.length) {
+      app.append(notice('No local branches are available for this repository.', 'empty-state'));
+      return;
+    }
+    const grid = element('div', 'card-grid section-spacer');
+    branches.forEach((branch) => {
+      const item = card('card card-link');
+      item.tabIndex = 0;
+      const header = element('div', 'card-header');
+      header.append(element('h2', '', value(branch.branch)), pillFor(branch.freshness, kindFor(branch.freshness)));
+      item.append(header, dataRow('HEAD', shortSha(branch.head_sha)), dataRow('Review', branch.head_reviewed ? 'Current tip reviewed' : 'New commits not reviewed'));
+      item.append(dataRow('Gate', pillFor(branch.gate && branch.gate.protection, kindFor(branch.gate && branch.gate.protection))));
+      item.append(dataRow('Arbiter', branch.arbiter ? value(branch.arbiter.recommendation) : 'No arbiter decision'));
+      item.addEventListener('click', () => {
+        window.history.pushState(null, '', `?screen=change&repo=${encodeURIComponent(routeState.repo)}&branch=${encodeURIComponent(branch.branch)}`);
+        render();
+      });
+      item.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          window.history.pushState(null, '', `?screen=change&repo=${encodeURIComponent(routeState.repo)}&branch=${encodeURIComponent(branch.branch)}`);
+          render();
+        }
+      });
+      grid.append(item);
+    });
+    app.append(grid);
+  };
+
+  const renderChange = async (routeState, sequence) => {
+    const path = `/api/v1/repos/${encodeURIComponent(routeState.repo)}/changes/${encodeURIComponent(routeState.branch)}`;
+    const data = await requestJson(path);
+    if (sequence !== renderSequence) return;
+    const assurance = data.assurance || {};
+    const repo = data.repo || {};
+    app.append(pageHeading('Change workspace', value(routeState.branch), 'Review evidence, gate status and findings for this branch tip.'));
+    app.append(backAction('Back to branches', `screen=branches&repo=${encodeURIComponent(routeState.repo)}`));
+    app.append(element('p', 'repo-path', `${value(repo.slug)} / ${shortSha(assurance.head_sha)}`));
+    if (assurance.status === 'unavailable') app.append(notice(value(assurance.reason)));
+    const metrics = element('div', 'metric-grid');
+    metrics.append(
+      metric('Freshness', assurance.freshness || assurance.status || 'not available', kindFor(assurance.freshness)),
+      metric('Protection', assurance.gate && assurance.gate.protection, kindFor(assurance.gate && assurance.gate.protection)),
+      metric('Gate', assurance.gate && assurance.gate.status, kindFor(assurance.gate && assurance.gate.status)),
+      metric('Arbiter', assurance.arbiter ? assurance.arbiter.recommendation : 'No decision', assurance.arbiter ? kindFor(assurance.arbiter.recommendation) : 'neutral')
+    );
+    app.append(metrics);
+    const columns = element('div', 'card-grid');
+    const findingsCard = card();
+    findingsCard.append(element('h2', '', 'Findings'));
+    const findings = array(assurance.findings);
+    if (!findings.length) {
+      findingsCard.append(notice('No findings are present in the latest review.', 'empty-state'));
+    } else {
+      const stack = element('div', 'stack');
+      findings.forEach((finding) => {
+        const item = card('card finding-card');
+        item.dataset.severity = value(finding.sev);
+        const header = element('div', 'card-header');
+        header.append(linkFor(value(finding.id), `screen=finding&repo=${encodeURIComponent(routeState.repo)}&branch=${encodeURIComponent(routeState.branch)}&finding=${encodeURIComponent(finding.id)}`, 'finding-id'));
+        header.append(pillFor(finding.sev, kindFor(finding.sev)));
+        item.append(header, dataRow('File', finding.file), dataRow('Category', finding.cat), dataRow('State', finding.state));
+        stack.append(item);
+      });
+      findingsCard.append(stack);
+    }
+    columns.append(findingsCard);
+    const historyCard = card();
+    historyCard.append(element('h2', '', 'Review history'));
+    if (data.runs_truncated) historyCard.append(notice(`Only the first ${value(data.run_limit)} runs are shown.`));
+    const runs = array(data.runs);
+    if (!runs.length) historyCard.append(notice('No completed review runs are available for this branch.', 'empty-state'));
+    else {
+      const stack = element('div', 'stack');
+      runs.forEach((run) => {
+        const row = element('div', 'data-row');
+        row.append(element('div', 'data-label', value(run.run_id)));
+        const detail = element('div', 'data-value');
+        detail.append(pillFor(run.status, kindFor(run.status)), element('span', 'muted', ` ${value(run.finished_at)}`));
+        row.append(detail);
+        stack.append(row);
+      });
+      historyCard.append(stack);
+    }
+    columns.append(historyCard);
+    app.append(columns);
+    app.append(element('div', 'heading-actions section-spacer', linkFor('Open setup', `screen=setup&repo=${encodeURIComponent(routeState.repo)}`, 'button-secondary')));
+  };
+
+  const renderFinding = async (routeState, sequence) => {
+    const path = `/api/v1/repos/${encodeURIComponent(routeState.repo)}/findings/${encodeURIComponent(routeState.branch)}/${encodeURIComponent(routeState.finding)}`;
+    const data = await requestJson(path);
+    if (sequence !== renderSequence) return;
+    const finding = data.finding || {};
+    app.append(pageHeading('Finding detail', value(finding.id), 'Evidence is shown as untrusted review data. No generated command is executed here.'));
+    app.append(backAction('Back to change', `screen=change&repo=${encodeURIComponent(routeState.repo)}&branch=${encodeURIComponent(routeState.branch)}`));
+    const details = card('card section-spacer');
+    details.append(dataRow('Severity', pillFor(finding.sev, kindFor(finding.sev))), dataRow('State', value(finding.state)), dataRow('File', value(finding.file)), dataRow('Category', value(finding.cat)));
+    if (finding.evidence) {
+      const files = array(finding.evidence.files);
+      details.append(dataRow('Verification', value(finding.evidence.verification)));
+      if (files.length) details.append(dataRow('Evidence files', files.join(', ')));
+    }
+    if (data.disposition) details.append(dataRow('Disposition', value(data.disposition.disposition)));
+    app.append(details);
+  };
+
+  const renderSetup = async (routeState, sequence) => {
+    const data = await requestJson(`/api/v1/repos/${encodeURIComponent(routeState.repo)}/setup`);
+    if (sequence !== renderSequence) return;
+    const status = data.status || {};
+    app.append(pageHeading('Setup', value(status.repo), 'Readiness and the exact initialization plan used by the CLI.'));
+    app.append(backAction('Back to workspace', 'screen=workspace'));
+    const metrics = element('div', 'metric-grid');
+    metrics.append(metric('Protection', status.protection, kindFor(status.protection)), metric('Base', status.base_ref), metric('HEAD', shortSha(status.head_sha)));
+    app.append(metrics);
+    const columns = element('div', 'card-grid');
+    const checklist = card();
+    checklist.append(element('h2', '', 'Readiness'));
+    const items = array(status.items);
+    if (!items.length) checklist.append(notice('Readiness data is not available.', 'empty-state'));
+    else items.forEach((item) => checklist.append(dataRow(value(item.item), `${value(item.reason)}${item.hint ? ` Next: ${value(item.hint)}` : ''}`)));
+    columns.append(checklist);
+    const planCard = card();
+    planCard.append(element('h2', '', 'Initialization preview'), element('p', 'meta', `Plan ${value(data.plan_digest)}`));
+    const steps = element('ol', 'step-list');
+    array(data.plan && data.plan.steps).forEach((step) => {
+      const item = element('li');
+      item.append(element('span', 'step-action', value(step.action)), element('span', '', value(step.detail)));
+      steps.append(item);
+    });
+    planCard.append(steps);
+    columns.append(planCard);
+    app.append(columns);
+  };
+
+  const renderGuide = async (sequence) => {
+    const data = await requestJson('/api/v1/guide');
+    if (sequence !== renderSequence) return;
+    app.append(pageHeading('Guide', 'Use Loopkeeper locally', 'A short map of the review loop and the boundaries that keep it safe.'));
+    const columns = element('div', 'card-grid');
+    const commands = card();
+    commands.append(element('h2', '', 'Commands'));
+    array(data.commands).forEach((command) => commands.append(dataRow(value(command.name), value(command.summary))));
+    columns.append(commands);
+    const safety = card();
+    safety.append(element('h2', '', 'Safety boundaries'));
+    const list = element('ul', 'safety-list');
+    array(data.safety).forEach((item) => list.append(element('li', '', value(item))));
+    safety.append(list);
+    columns.append(safety);
+    app.append(columns);
+  };
+
+  const renderError = (error) => {
+    app.replaceChildren(element('div', 'error-box', value(error && error.message, 'Dashboard data is not available')));
+  };
+
+  const render = async () => {
+    const sequence = ++renderSequence;
+    const routeState = route();
+    setCurrentNav(routeState.screen === 'guide' ? 'guide' : 'workspace');
+    app.replaceChildren(element('section', 'loading-state', 'Loading dashboard data'));
+    try {
+      if (routeState.screen === 'branches') await renderBranches(routeState, sequence);
+      else if (routeState.screen === 'change') await renderChange(routeState, sequence);
+      else if (routeState.screen === 'finding') await renderFinding(routeState, sequence);
+      else if (routeState.screen === 'setup') await renderSetup(routeState, sequence);
+      else if (routeState.screen === 'guide') await renderGuide(sequence);
+      else await renderWorkspace(sequence);
+    } catch (error) {
+      if (sequence === renderSequence) renderError(error);
+    }
+  };
+
+  document.addEventListener('click', (event) => {
+    const target = event.target.closest('a[data-route], a[data-screen]');
+    if (!target) return;
+    const href = target.getAttribute('href') || '';
+    if (!href.startsWith('?')) return;
+    event.preventDefault();
+    window.history.pushState(null, '', href);
+    render();
+  });
+
+  window.addEventListener('popstate', render);
+
+  request('/api/v1/bootstrap')
+    .then(async (response) => {
+      if (!response.ok) throw new Error('Dashboard bootstrap failed');
+      const data = await response.json();
+      csrf = data.csrf || '';
+      const health = await requestJson('/api/v1/health');
+      if (health.status !== 'ok') throw new Error('Dashboard health check failed');
+      setReady('ready', 'Ready');
+      await render();
+    })
+    .catch((error) => {
+      setReady('error', 'Unavailable');
+      renderError(error);
+    });
 })();

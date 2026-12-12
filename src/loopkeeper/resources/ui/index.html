@@ -4,12 +4,34 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Loopkeeper</title>
+    <link rel="stylesheet" href="/app.css">
   </head>
   <body>
-    <main>
-      <h1>Loopkeeper dashboard</h1>
-      <p>The secure local dashboard is running.</p>
+    <header class="topbar">
+      <a class="brand" href="?screen=workspace" aria-label="Loopkeeper workspace">
+        <span class="brand-mark" aria-hidden="true">L</span>
+        <span>Loopkeeper</span>
+        <span class="sr-only">Loopkeeper dashboard</span>
+      </a>
+      <nav class="primary-nav" aria-label="Primary navigation">
+        <a href="?screen=workspace" data-screen="workspace">Workspace</a>
+        <a href="?screen=guide" data-screen="guide">Guide</a>
+      </nav>
+      <div class="ready-indicator" id="ready-indicator" data-state="connecting">
+        <span class="ready-dot" aria-hidden="true"></span>
+        <span id="ready-label">Connecting</span>
+      </div>
+    </header>
+    <main id="app" class="app-shell" aria-live="polite">
+      <section class="loading-state" aria-busy="true">
+        <span class="spinner" aria-hidden="true"></span>
+        <p>Loading your local workspace</p>
+      </section>
     </main>
+    <footer class="footer">
+      <span>Local dashboard</span>
+      <span>Loopback only</span>
+    </footer>
     <script src="/app.js" defer></script>
   </body>
 </html>

@@ -12,6 +12,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   local branches, change assurance, review runs, finding detail, setup readiness
   and preview, plus the capability guide. These routes reuse the CLI's status,
   history, assurance and setup authorities and never invoke a model.
+- The bundled localhost dashboard shell now includes workspace, branch, change,
+  finding, setup and guide screens. It uses escaped text nodes, the existing
+  per-launch token boundary and no build-time or runtime frontend dependencies.
 - Bounded operational sessions: `loopkeeper sessions start|list|show|resume|cancel`.
   Sessions pause at the soft gate, stop at the hard cap or repeated stuck and
   unverifiable rounds, and never affect the arbiter or push gate. Attach a

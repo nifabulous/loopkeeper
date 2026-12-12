@@ -65,6 +65,13 @@ def test_health_requires_loopback_host_and_launch_token(running_server):
     )
     assert status == 200 and b"location.hash" in body and b"X-Loopkeeper-Token" in body
 
+    status, headers, body = _request(
+        server,
+        path="/app.css",
+        headers={"Host": f"127.0.0.1:{server.server_port}"},
+    )
+    assert status == 200 and headers["Content-Type"].startswith("text/css") and b".topbar" in body
+
     status, _headers, _body = _request(server, headers={"Host": f"127.0.0.1:{server.server_port}"})
     assert status == 403
     status, _headers, _body = _request(
