@@ -255,7 +255,31 @@
     }
     columns.append(historyCard);
     app.append(columns);
-    app.append(element('div', 'heading-actions section-spacer', linkFor('Open setup', `screen=setup&repo=${encodeURIComponent(routeState.repo)}`, 'button-secondary')));
+    const actions = element('div', 'heading-actions section-spacer');
+    actions.append(linkFor('Open setup', `screen=setup&repo=${encodeURIComponent(routeState.repo)}`, 'button-secondary'));
+    const arbitrate = element('button', 'button-secondary', 'Run arbiter');
+    arbitrate.type = 'button';
+    arbitrate.addEventListener('click', async () => {
+      arbitrate.disabled = true;
+      try {
+        const response = await request(`/api/v1/repos/${encodeURIComponent(routeState.repo)}/actions/arbitrate`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({branch: routeState.branch})
+        });
+        if (!response.ok) {
+          let error = {};
+          try { error = await response.json(); } catch (_ignored) { error = {}; }
+          throw new Error(error.error || `Arbiter failed (${response.status})`);
+        }
+        await render();
+      } catch (error) {
+        app.append(notice(value(error && error.message, 'Arbiter failed'), 'error-box'));
+        arbitrate.disabled = false;
+      }
+    });
+    actions.append(arbitrate);
+    app.append(actions);
   };
 
   const renderFinding = async (routeState, sequence) => {

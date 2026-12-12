@@ -9,6 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from ...errors import ConfigError
 from ..dashboard_service import (
+    arbitrate_action,
     branch_views,
     change_view,
     finding_view,
@@ -200,6 +201,10 @@ def dispatch_post(
                 raise ConfigError("setup apply body must contain plan and plan_digest")
             plan = _setup_plan(payload["plan"])
             return 200, setup_apply_registered(state, parts[1], env, plan, payload["plan_digest"])
+        if len(parts) == 4 and parts[0] == "repos" and parts[2] == "actions" and parts[3] == "arbitrate":
+            if set(payload) != {"branch"} or not isinstance(payload["branch"], str):
+                raise ConfigError("arbitrate action body must contain branch")
+            return 200, arbitrate_action(state, parts[1], payload["branch"], env=env)
         return _error(404, "not found")
     except ConfigError as exc:
         return _config_error(exc)
