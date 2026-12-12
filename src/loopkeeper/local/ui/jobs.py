@@ -109,6 +109,17 @@ def _validate_record(record: object, path: Path) -> dict[str, object]:
     return dict(record)
 
 
+def _bounded_exception_text(exc: BaseException) -> str:
+    first = exc.args[0] if exc.args else None
+    if isinstance(first, str) and len(first) <= MAX_JOB_ERROR_BYTES:
+        try:
+            if len(first.encode("utf-8")) <= MAX_JOB_ERROR_BYTES:
+                return first
+        except UnicodeError:
+            pass
+    return f"job handler failed ({type(exc).__name__})"
+
+
 def _job_directories(state: Path, limit: int) -> tuple[list[Path], bool]:
     root = _jobs_root(state)
     if not root.exists() and not root.is_symlink():
@@ -246,8 +257,7 @@ def _process_handler(handler: Callable[[], Mapping[str, object]], connection) ->
         connection.send(("ok", _check_payload(handler(), "result", MAX_JOB_RESULT_BYTES)))
     except BaseException as exc:
         try:
-            error = str(exc).encode("utf-8")[:MAX_JOB_ERROR_BYTES].decode("utf-8", errors="ignore")
-            connection.send(("error", error))
+            connection.send(("error", _bounded_exception_text(exc)))
         except Exception:
             pass
     finally:
@@ -278,7 +288,12 @@ def _run_with_deadline(handler: Callable[[], Mapping[str, object]], deadline: fl
     try:
         if process.is_alive():
             process.terminate()
-            process.join(1)
+            process.join(0.2)
+            if process.is_alive():
+                process.kill()
+                process.join(1)
+            if process.is_alive():
+                raise RuntimeError("job worker could not be terminated after deadline")
             raise TimeoutError(f"job exceeded {deadline:g}s deadline")
         reader.join(1)
         if message_box:
@@ -340,7 +355,7 @@ class JobRunner:
                     self.state,
                     job_id,
                     status="failed",
-                    error=str(exc).encode("utf-8")[:MAX_JOB_ERROR_BYTES].decode("utf-8", errors="ignore"),
+                    error=_bounded_exception_text(exc),
                     finished_at=_now(),
                 )
             except Exception:
