@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -110,3 +111,26 @@ def test_origins_and_request_bodies_are_bounded(running_server):
     headers["Content-Length"] = "0"
     status, _headers, _body = _request(server, method="POST", path="/api/v1/setup/preview", headers=headers)
     assert status == 403
+
+
+def test_incomplete_body_hits_an_absolute_deadline(running_server, monkeypatch):
+    import loopkeeper.local.ui.server as server_module
+
+    monkeypatch.setattr(server_module, "REQUEST_BODY_DEADLINE_SECONDS", 0.05)
+    server, secrets = running_server
+    sock = socket.create_connection(("127.0.0.1", server.server_port), timeout=2)
+    try:
+        request = (
+            f"POST /api/v1/setup/preview HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{server.server_port}\r\n"
+            f"Origin: http://127.0.0.1:{server.server_port}\r\n"
+            f"X-Loopkeeper-Token: {secrets.token}\r\n"
+            f"X-Loopkeeper-CSRF: {secrets.csrf}\r\n"
+            "Content-Length: 10\r\n\r\n"
+            "x"
+        )
+        sock.sendall(request.encode("ascii"))
+        response = sock.recv(4096)
+        assert b"408" in response
+    finally:
+        sock.close()

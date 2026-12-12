@@ -7,7 +7,9 @@ import hmac
 import importlib.resources
 import json
 import os
+import socket
 import sys
+import time
 import webbrowser
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +18,7 @@ from pathlib import Path
 from .security import LaunchSecrets, expected_host, expected_origin, new_launch_secrets
 
 MAX_BODY_BYTES = 2_000_000
+REQUEST_BODY_DEADLINE_SECONDS = 10.0
 _SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'",
@@ -95,7 +98,25 @@ class _Handler(BaseHTTPRequestHandler):
         if length < 0 or length > MAX_BODY_BYTES:
             self._json(413, {"error": "request body too large"})
             return None
-        return self.rfile.read(length)
+        if length == 0:
+            return b""
+        deadline = time.monotonic() + REQUEST_BODY_DEADLINE_SECONDS
+        original_timeout = self.connection.gettimeout()
+        chunks = bytearray()
+        try:
+            while len(chunks) < length:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._json(408, {"error": "request body deadline exceeded"})
+                    return None
+                self.connection.settimeout(remaining)
+                chunks.extend(self.rfile.read(min(64 * 1024, length - len(chunks))))
+        except (TimeoutError, socket.timeout):
+            self._json(408, {"error": "request body deadline exceeded"})
+            return None
+        finally:
+            self.connection.settimeout(original_timeout)
+        return bytes(chunks)
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib handler API
         if self.headers.get("Host") != expected_host(self.server.server_port):
