@@ -479,6 +479,24 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
     return cmd_sessions(args)
 
 
+def _cmd_assurance(args: argparse.Namespace) -> int:
+    from .local.assurance import build_assurance_summary
+    from .local.paths import reject_inside_work_tree, state_dir
+    from .local.registry import resolve_repo
+
+    info = resolve_repo(Path(args.repo) if args.repo else Path.cwd())
+    state = reject_inside_work_tree(state_dir(os.environ), info.root, "state directory")
+    summary = build_assurance_summary(info.root, state, branch=args.branch)
+    if args.json:
+        print(json.dumps(summary.to_dict(), indent=2, sort_keys=True))
+    else:
+        data = summary.to_dict()
+        print(f"{data['repo']} {data['branch']} at {str(data['head_sha'])[:7]}: {data['freshness']}")
+        print(f"  next action: {data['next_action']}")
+        print(f"  gate: {data['gate']['status']}, protection: {data['gate']['protection']}")
+    return 0
+
+
 def _cmd_hooks(args: argparse.Namespace) -> int:
     from .local.hooks import cmd_hooks
 
@@ -857,6 +875,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sessions_p = subparsers.add_parser("sessions", help="manage bounded local-review sessions")
     add_sessions_arguments(sessions_p)
+    assurance_p = subparsers.add_parser("assurance", help="summarize local review assurance evidence")
+    assurance_p.add_argument("--repo", default=None)
+    assurance_p.add_argument("--branch", default=None)
+    assurance_p.add_argument("--json", action="store_true")
     hooks_p = subparsers.add_parser("hooks", help="install the pre-push hook, or run its gate")
     add_hooks_arguments(hooks_p)
     init_p = subparsers.add_parser("init", help="set up local review in this repository (never commits or pushes)")
@@ -880,6 +902,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "repos": _cmd_repos,
     "findings": _cmd_findings,
     "sessions": _cmd_sessions,
+    "assurance": _cmd_assurance,
     "hooks": _cmd_hooks,
     "init": _cmd_init,
     "status": _cmd_status,
