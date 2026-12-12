@@ -12,13 +12,19 @@ from pathlib import Path
 
 from ..errors import ConfigError
 from .assurance import build_assurance_summary
-from .git import run_git
+from .git import run_git_capped
 from .history import build_local_history
 from .registry import load_registry, resolve_repo
 from .review import check_branch_label
 from .runs import RUN_ID_RE, list_run_entries
 from .setup import SetupPlan, apply_init, collect_status, plan_init
 from .paths import reject_inside_work_tree, state_dir
+
+MAX_WORKSPACE_REPOS = 128
+MAX_BRANCHES = 256
+MAX_BRANCH_LIST_BYTES = 256 * 1024
+MAX_CHANGE_RUNS = 128
+MAX_CHANGE_RUN_BYTES = 512 * 1024
 
 
 @dataclass(frozen=True)
@@ -46,9 +52,14 @@ class RepoView:
 @dataclass(frozen=True)
 class WorkspaceView:
     repos: tuple[RepoView, ...]
+    truncated: bool = False
 
     def to_dict(self) -> dict[str, object]:
-        return {"repos": [repo.to_dict() for repo in self.repos]}
+        return {
+            "repos": [repo.to_dict() for repo in self.repos],
+            "truncated": self.truncated,
+            "repo_limit": MAX_WORKSPACE_REPOS,
+        }
 
 
 @dataclass(frozen=True)
@@ -57,6 +68,7 @@ class ChangeView:
     branch: str
     assurance: dict[str, object]
     runs: tuple[dict[str, object], ...]
+    runs_truncated: bool = False
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -64,6 +76,8 @@ class ChangeView:
             "branch": self.branch,
             "assurance": self.assurance,
             "runs": list(self.runs),
+            "runs_truncated": self.runs_truncated,
+            "run_limit": MAX_CHANGE_RUNS,
         }
 
 
@@ -120,10 +134,12 @@ def _repo_view(
 
 def workspace_view(state: Path, *, env: Mapping[str, str] | None = None) -> WorkspaceView:
     repos = load_registry(state)
+    ordered = sorted(repos.items(), key=lambda item: item[1]["slug"])
+    truncated = len(ordered) > MAX_WORKSPACE_REPOS
     views: list[RepoView] = []
-    for repo_id, entry in sorted(repos.items(), key=lambda item: item[1]["slug"]):
+    for repo_id, entry in ordered[:MAX_WORKSPACE_REPOS]:
         views.append(_repo_view(state, repo_id, entry, env=env))
-    return WorkspaceView(tuple(views))
+    return WorkspaceView(tuple(views), truncated=truncated)
 
 
 def _registered_entry(state: Path, repo_id: str) -> dict[str, str]:
@@ -145,18 +161,49 @@ def change_view(
     root = Path(entry["path"])
     check_branch_label(root, branch)
     assurance = build_assurance_summary(root, state, branch=branch, env=local_env).to_dict()
-    runs = tuple(record for _path, record in list_run_entries(state, repo_id) if record.get("branch") == branch)
-    return ChangeView(repo=repo, branch=branch, assurance=assurance, runs=runs)
+    all_runs = [record for _path, record in list_run_entries(state, repo_id) if record.get("branch") == branch]
+    runs: list[dict[str, object]] = []
+    run_bytes = 0
+    runs_truncated = False
+    for record in all_runs:
+        if len(runs) >= MAX_CHANGE_RUNS:
+            runs_truncated = True
+            break
+        encoded_size = len(json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        if run_bytes + encoded_size > MAX_CHANGE_RUN_BYTES:
+            runs_truncated = True
+            break
+        runs.append(record)
+        run_bytes += encoded_size
+    if len(runs) < len(all_runs):
+        runs_truncated = True
+    return ChangeView(
+        repo=repo,
+        branch=branch,
+        assurance=assurance,
+        runs=tuple(runs),
+        runs_truncated=runs_truncated,
+    )
 
 
 def _local_branches(root: Path) -> dict[str, str]:
-    output = run_git(root, ["for-each-ref", "--format=%(refname:short)%00%(objectname)", "refs/heads"])
+    raw, truncated = run_git_capped(
+        root,
+        ["for-each-ref", "--format=%(refname:short)%00%(objectname)", "refs/heads"],
+        MAX_BRANCH_LIST_BYTES,
+    )
+    if truncated:
+        raise ConfigError(f"branch listing exceeds the dashboard limit of {MAX_BRANCH_LIST_BYTES} bytes")
+    assert raw is not None
+    output = raw.decode("utf-8", errors="replace")
     branches: dict[str, str] = {}
     for line in (output or "").splitlines():
         match = _BRANCH_RECORD_RE.fullmatch(line)
         if match is None:
             raise ConfigError("git returned an invalid local branch listing")
         branches[match.group("branch")] = match.group("head")
+    if len(branches) > MAX_BRANCHES:
+        raise ConfigError(f"branch listing exceeds the dashboard limit of {MAX_BRANCHES} branches")
     return branches
 
 
@@ -207,6 +254,7 @@ def setup_view(
 def run_view(state: Path, repo_id: str, run_id: str) -> dict[str, object]:
     if RUN_ID_RE.fullmatch(run_id) is None:
         raise ConfigError("run not found")
+    _registered_entry(state, repo_id)
     for _path, record in list_run_entries(state, repo_id):
         if record.get("run_id") == run_id:
             if record.get("repo_id") != repo_id:
