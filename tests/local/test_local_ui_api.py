@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 from loopkeeper.cli import main
 from loopkeeper.local.registry import register, remove_repo, resolve_repo
-from loopkeeper.local.ui.api import dispatch_get
+from loopkeeper.local.ui.api import dispatch_get, dispatch_post
 
 
 def _registered(repo, state):
@@ -74,6 +74,57 @@ def test_run_lookup_and_guide_are_bounded_and_unknown_routes_are_not_found(repo,
     status, body = dispatch_get(state, "/api/v1/not-a-route")
     assert status == 404
     assert body["error"] == "not found"
+
+
+def test_setup_preview_and_apply_reuse_init_services_and_reject_stale_plans(
+    repo, isolated_env, tmp_path, monkeypatch
+):
+    from contextlib import contextmanager
+
+    from loopkeeper.local import dashboard_service
+
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+    locks = []
+
+    @contextmanager
+    def observed_lock(lock_state, lock_repo_id, timeout):
+        locks.append((lock_state, lock_repo_id, timeout))
+        yield
+
+    monkeypatch.setattr(dashboard_service, "review_lock", observed_lock)
+
+    status, preview = dispatch_post(state, f"/api/v1/repos/{info.repo_id}/setup/preview", b'{"hook":false}')
+    assert status == 200
+    assert len(preview["plan_digest"]) == 64
+    payload = {"plan": preview["plan"], "plan_digest": preview["plan_digest"]}
+
+    status, body = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/setup/apply",
+        json.dumps({**payload, "plan_digest": "0" * 64}).encode("utf-8"),
+    )
+    assert status == 409
+    assert body["error"] == "setup plan is stale; request a new preview"
+
+    status, applied = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/setup/apply",
+        json.dumps(payload).encode("utf-8"),
+    )
+    assert status == 200
+    assert applied["applied"]["repo"] == "local/repo"
+    assert applied["plan_digest"] == preview["plan_digest"]
+    assert locks and locks[-1][0] == state and locks[-1][1] == info.repo_id
+
+    (repo / ".github" / "codex" / "review-policy.md").unlink()
+    status, body = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/setup/apply",
+        json.dumps(payload).encode("utf-8"),
+    )
+    assert status == 409
+    assert body["error"] == "setup plan is stale; request a new preview"
 
 
 def test_dashboard_services_refuse_state_inside_a_registered_work_tree(repo, isolated_env):

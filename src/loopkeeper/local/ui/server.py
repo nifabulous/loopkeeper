@@ -169,9 +169,13 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
         if not self._authorized(state_changing=True):
             return
-        if self._read_body() is None:
+        body = self._read_body()
+        if body is None:
             return
-        self._json(404, {"error": "not found"})
+        from .api import dispatch_post
+
+        status, response = dispatch_post(self.server.state, self.path, body)
+        self._json(status, response)
 
 
 def create_server(state: Path, address: UiAddress, launch: LaunchSecrets) -> ThreadingHTTPServer:

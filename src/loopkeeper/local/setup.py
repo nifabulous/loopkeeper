@@ -31,6 +31,7 @@ from .hooks import (
     resolve_hooks_dir,
     runs_loopkeeper,
 )
+from .locks import METADATA_LOCK_TIMEOUT, review_lock
 from .paths import config_file, default_trust_key_file, reject_inside_work_tree, state_dir
 from .registry import RepoInfo, load_registry, register, resolve_repo
 from .runs import list_runs, redact_error
@@ -621,14 +622,17 @@ def cmd_init(args: argparse.Namespace) -> int:
     def body() -> int:
         env = dict(os.environ)
         info = resolve_repo(Path(args.repo) if args.repo else Path.cwd())
-        plan = plan_init(info, env, hook=not args.no_hook)
         if args.dry_run:
+            plan = plan_init(info, env, hook=not args.no_hook)
             if args.json:
                 print(json.dumps({**plan.to_dict(), "dry_run": True}, indent=2, sort_keys=True))
             else:
                 print(render_init(plan, dry_run=True, left=(), status=None))
             return 0
-        result = apply_init(info, env, plan)
+        state = state_dir(env)
+        with review_lock(state, info.repo_id, METADATA_LOCK_TIMEOUT):
+            plan = plan_init(info, env, hook=not args.no_hook)
+            result = apply_init(info, env, plan)
         status = collect_status(info, env)
         left = _left_to_do(status)
         if args.json:
