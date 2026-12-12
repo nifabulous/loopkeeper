@@ -221,7 +221,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
     state = reject_inside_work_tree(state_dir(env), info.root, "state directory")
     if args.session is not None:
         session = load_session(state, info.repo_id, args.session)
-        if session.state not in ("running", "paused"):
+        if session.state != "running":
             raise ConfigError(f"session {args.session} is not accepting reviews ({session.state})")
     key_path = reject_inside_work_tree(
         Path(args.trust_key_file) if args.trust_key_file else default_trust_key_file(env), info.root, "trust key file"

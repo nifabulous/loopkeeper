@@ -158,3 +158,26 @@ def test_local_review_advances_an_attached_session(repo, model_env, fake_model, 
     updated = load_session(_state(isolated_env), info.repo_id, session.session_id)
     assert updated.round_count == 1
     assert updated.state == "running"
+
+
+def test_paused_session_requires_explicit_resume_before_review(repo, model_env, fake_model, isolated_env, capsys):
+    from loopkeeper.local.sessions import append_round, load_session, resume_session, start_session
+
+    info = resolve_repo(repo)
+    head = git(repo, "rev-parse", "HEAD").strip()
+    session = start_session(_state(isolated_env), info, "feature", head)
+    for _ in range(5):
+        append_round(_state(isolated_env), info.repo_id, session.session_id, open_p1=False, unverifiable=False)
+    assert load_session(_state(isolated_env), info.repo_id, session.session_id).state == "paused"
+
+    assert main(
+        ["local-review", "--repo", str(repo), "--committed", "--session", session.session_id, "--json"]
+    ) == 2
+    assert "not accepting reviews (paused)" in capsys.readouterr().err
+    assert fake_model.calls == []
+
+    resume_session(_state(isolated_env), info.repo_id, session.session_id)
+    fake_model.text = CLEAN_REVIEW
+    assert main(
+        ["local-review", "--repo", str(repo), "--committed", "--session", session.session_id, "--json"]
+    ) == 0

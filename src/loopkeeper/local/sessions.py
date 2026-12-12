@@ -388,7 +388,7 @@ def append_round(
 ) -> Session:
     with metadata_lock(state):
         session = load_session(state, repo_id, session_id)
-        if session.state in ("cancelled", "needs-human", "failed", "completed"):
+        if session.state != "running":
             raise ConfigError(f"session {session_id} is not accepting rounds ({session.state})")
         if expected_head_sha is not None and expected_head_sha != session.head_sha:
             raise ConfigError(f"session {session_id} is bound to another head")
