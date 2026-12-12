@@ -38,6 +38,7 @@ loopkeeper = [
   "resources/local/*",
   "resources/skills/*.md",
   "resources/skills/**/*.md",
+  "resources/ui/*",
 ]
 
 [tool.setuptools.dynamic]
