@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from urllib.parse import quote
@@ -128,6 +129,45 @@ def test_setup_mutations_use_csrf_and_shared_plan_services(running_server, repo)
     )
     assert status == 409
     assert json.loads(response_body)["error"] == "setup plan is stale; request a new preview"
+
+
+def test_dashboard_arbitrate_action_is_async_and_pollable(running_server, repo):
+    from loopkeeper.local.registry import register, resolve_repo
+
+    server, secrets = running_server
+    info = resolve_repo(repo)
+    register(server.state, info)
+    headers = {
+        "Host": f"127.0.0.1:{server.server_port}",
+        "Origin": f"http://127.0.0.1:{server.server_port}",
+        "X-Loopkeeper-Token": secrets.token,
+        "X-Loopkeeper-CSRF": secrets.csrf,
+        "Content-Type": "application/json",
+    }
+    status, _response_headers, body = _request(
+        server,
+        method="POST",
+        path=f"/api/v1/repos/{info.repo_id}/actions/arbitrate",
+        headers=headers,
+        body=b'{"branch":"feature"}',
+    )
+    assert status == 202
+    job = json.loads(body)["job"]
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        status, _response_headers, body = _request(
+            server,
+            path=f"/api/v1/jobs/{job['job_id']}",
+            headers={"Host": headers["Host"], "X-Loopkeeper-Token": secrets.token},
+        )
+        assert status == 200
+        record = json.loads(body)
+        if record["status"] == "succeeded":
+            assert record["result"]["decision"] is None
+            break
+        time.sleep(0.01)
+    else:
+        pytest.fail("dashboard job did not complete")
 
 
 def test_browser_bootstrap_exchanges_fragment_token_for_csrf(running_server):

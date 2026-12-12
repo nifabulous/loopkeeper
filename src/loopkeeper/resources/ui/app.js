@@ -64,6 +64,16 @@
     return payload;
   };
 
+  const waitForJob = async (jobId) => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const job = await requestJson(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
+      if (job.status === 'succeeded') return job;
+      if (job.status === 'failed') throw new Error(value(job.error, 'Dashboard job failed'));
+      await new Promise((resolve) => window.setTimeout(resolve, 200));
+    }
+    throw new Error('Dashboard job timed out');
+  };
+
   const route = () => {
     const params = new URLSearchParams(window.location.search);
     return {
@@ -267,11 +277,12 @@
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({branch: routeState.branch})
         });
+        let payload = {};
+        try { payload = await response.json(); } catch (_ignored) { payload = {}; }
         if (!response.ok) {
-          let error = {};
-          try { error = await response.json(); } catch (_ignored) { error = {}; }
-          throw new Error(error.error || `Arbiter failed (${response.status})`);
+          throw new Error(payload.error || `Arbiter failed (${response.status})`);
         }
+        if (response.status === 202 && payload.job) await waitForJob(payload.job.job_id);
         await render();
       } catch (error) {
         app.append(notice(value(error && error.message, 'Arbiter failed'), 'error-box'));

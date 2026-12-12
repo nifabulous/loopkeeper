@@ -21,6 +21,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The change screen can run the existing deterministic arbiter through a
   CSRF-protected action route. It returns an explicit no-history result and
   never starts a model call.
+- Dashboard actions now have a bounded durable job substrate with atomic JSON
+  records, a small worker pool and pollable status. The arbiter action uses it;
+  future model-backed actions can share the same execution boundary.
 - The bundled localhost dashboard shell now includes workspace, branch, change,
   finding, setup and guide screens. It uses escaped text nodes, the existing
   per-launch token boundary and no build-time or runtime frontend dependencies.
