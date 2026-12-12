@@ -80,6 +80,25 @@ def test_session_events_are_monotonic_and_cancel_is_durable(repo, isolated_env, 
     assert [json.loads(path.read_text(encoding="utf-8"))["sequence"] for path in events] == [1, 2, 3]
 
 
+def test_session_recovers_event_when_snapshot_write_fails(repo, isolated_env, tmp_path, monkeypatch):
+    from loopkeeper.local import sessions
+    from loopkeeper.local.sessions import append_round, load_session, start_session
+
+    state = _state(isolated_env, tmp_path)
+    session = start_session(state, resolve_repo(repo), "feature", "a" * 40)
+
+    def fail_snapshot(_state, _session):
+        raise OSError("simulated snapshot failure")
+
+    monkeypatch.setattr(sessions, "_save_session", fail_snapshot)
+    with pytest.raises(OSError, match="snapshot failure"):
+        append_round(state, session.repo_id, session.session_id, open_p1=True, unverifiable=False)
+
+    recovered = load_session(state, session.repo_id, session.session_id)
+    assert recovered.round_count == 1
+    assert recovered.open_p1_streak == 1
+
+
 def test_sessions_cli_start_list_show_cancel(repo, isolated_env, tmp_path, capsys):
     _state(isolated_env, tmp_path)
     assert main(["sessions", "start", "--repo", str(repo), "--branch", "feature", "--head", "HEAD", "--json"]) == 0

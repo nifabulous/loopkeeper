@@ -137,6 +137,10 @@ class SessionEvent:
     at: str
     detail: str = ""
     state: str = "running"
+    round_count: int = 0
+    open_p1_streak: int = 0
+    unverifiable_streak: int = 0
+    cancel_requested: bool = False
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -146,6 +150,10 @@ class SessionEvent:
             "at": self.at,
             "detail": self.detail,
             "state": self.state,
+            "round_count": self.round_count,
+            "open_p1_streak": self.open_p1_streak,
+            "unverifiable_streak": self.unverifiable_streak,
+            "cancel_requested": self.cancel_requested,
         }
 
 
@@ -204,7 +212,75 @@ def _validate_session(value: object, path: Path) -> Session:
 
 def load_session(state: Path, repo_id: str, session_id: str) -> Session:
     directory = _session_dir(state, repo_id, session_id)
-    return _validate_session(load_json_strict(directory / "session.json", "session"), directory / "session.json")
+    session = _validate_session(load_json_strict(directory / "session.json", "session"), directory / "session.json")
+    events = _load_events(directory)
+    if not events:
+        return session
+    latest = events[-1]
+    return replace(
+        session,
+        state=latest.state,
+        round_count=latest.round_count,
+        open_p1_streak=latest.open_p1_streak,
+        unverifiable_streak=latest.unverifiable_streak,
+        cancel_requested=latest.cancel_requested,
+        updated_at=latest.at,
+    )
+
+
+def _load_events(directory: Path) -> list[SessionEvent]:
+    events_dir = directory / "events"
+    if not events_dir.exists():
+        return []
+    if events_dir.is_symlink() or not events_dir.is_dir():
+        raise ConfigError(f"session events are corrupt: {events_dir}")
+    result: list[SessionEvent] = []
+    for path in sorted(events_dir.iterdir()):
+        if not path.is_file() or path.is_symlink():
+            continue
+        raw = load_json_strict(path, "session event")
+        required = {
+            "schema",
+            "sequence",
+            "kind",
+            "at",
+            "detail",
+            "state",
+            "round_count",
+            "open_p1_streak",
+            "unverifiable_streak",
+            "cancel_requested",
+        }
+        if not isinstance(raw, dict) or set(raw) != required or raw["schema"] != SESSION_SCHEMA:
+            raise ConfigError(f"session event is corrupt: {path}")
+        if (
+            not isinstance(raw["sequence"], int)
+            or raw["sequence"] <= 0
+            or not isinstance(raw["kind"], str)
+            or raw["state"] not in SESSION_STATES
+            or not isinstance(raw["round_count"], int)
+            or not isinstance(raw["open_p1_streak"], int)
+            or not isinstance(raw["unverifiable_streak"], int)
+            or not isinstance(raw["cancel_requested"], bool)
+        ):
+            raise ConfigError(f"session event is corrupt: {path}")
+        result.append(
+            SessionEvent(
+                sequence=raw["sequence"],
+                kind=raw["kind"],
+                at=raw["at"],
+                detail=raw["detail"],
+                state=raw["state"],
+                round_count=raw["round_count"],
+                open_p1_streak=raw["open_p1_streak"],
+                unverifiable_streak=raw["unverifiable_streak"],
+                cancel_requested=raw["cancel_requested"],
+            )
+        )
+    expected = list(range(1, len(result) + 1))
+    if [event.sequence for event in result] != expected:
+        raise ConfigError(f"session events are not contiguous: {events_dir}")
+    return result
 
 
 def list_sessions(state: Path, repo_id: str) -> tuple[Session, ...]:
@@ -300,11 +376,24 @@ def evaluate_session(session: Session, history: object | None) -> SessionDecisio
     return SessionDecision("running", "continue", "within-limits")
 
 
-def append_round(state: Path, repo_id: str, session_id: str, *, open_p1: bool, unverifiable: bool) -> Session:
+def append_round(
+    state: Path,
+    repo_id: str,
+    session_id: str,
+    *,
+    open_p1: bool,
+    unverifiable: bool,
+    expected_head_sha: str | None = None,
+    expected_branch: str | None = None,
+) -> Session:
     with metadata_lock(state):
         session = load_session(state, repo_id, session_id)
         if session.state in ("cancelled", "needs-human", "failed", "completed"):
             raise ConfigError(f"session {session_id} is not accepting rounds ({session.state})")
+        if expected_head_sha is not None and expected_head_sha != session.head_sha:
+            raise ConfigError(f"session {session_id} is bound to another head")
+        if expected_branch is not None and expected_branch != session.branch:
+            raise ConfigError(f"session {session_id} is bound to another branch")
         updated = replace(
             session,
             round_count=session.round_count + 1,
@@ -316,7 +405,20 @@ def append_round(state: Path, repo_id: str, session_id: str, *, open_p1: bool, u
         updated = replace(updated, state=decision.state)
         directory = _session_dir(state, repo_id, session_id)
         sequence = _next_event_sequence(directory)
-        _append_event(directory, SessionEvent(sequence, "round", updated.updated_at, decision.reason, updated.state))
+        _append_event(
+            directory,
+            SessionEvent(
+                sequence,
+                "round",
+                updated.updated_at,
+                decision.reason,
+                updated.state,
+                updated.round_count,
+                updated.open_p1_streak,
+                updated.unverifiable_streak,
+                updated.cancel_requested,
+            ),
+        )
         _save_session(state, updated)
         return updated
 
@@ -328,7 +430,20 @@ def cancel_session(state: Path, repo_id: str, session_id: str) -> Session:
             return session
         updated = replace(session, state="cancelled", cancel_requested=True, updated_at=utc_now())
         directory = _session_dir(state, repo_id, session_id)
-        _append_event(directory, SessionEvent(_next_event_sequence(directory), "cancel", updated.updated_at, "cancelled", "cancelled"))
+        _append_event(
+            directory,
+            SessionEvent(
+                _next_event_sequence(directory),
+                "cancel",
+                updated.updated_at,
+                "cancelled",
+                "cancelled",
+                updated.round_count,
+                updated.open_p1_streak,
+                updated.unverifiable_streak,
+                True,
+            ),
+        )
         _save_session(state, updated)
         return updated
 
@@ -340,7 +455,20 @@ def resume_session(state: Path, repo_id: str, session_id: str) -> Session:
             raise ConfigError(f"session {session_id} is not paused")
         updated = replace(session, state="running", updated_at=utc_now())
         directory = _session_dir(state, repo_id, session_id)
-        _append_event(directory, SessionEvent(_next_event_sequence(directory), "resume", updated.updated_at, "resumed", "running"))
+        _append_event(
+            directory,
+            SessionEvent(
+                _next_event_sequence(directory),
+                "resume",
+                updated.updated_at,
+                "resumed",
+                "running",
+                updated.round_count,
+                updated.open_p1_streak,
+                updated.unverifiable_streak,
+                False,
+            ),
+        )
         _save_session(state, updated)
         return updated
 

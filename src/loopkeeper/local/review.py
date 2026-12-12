@@ -20,6 +20,7 @@ from .locks import require_posix_locking, review_lock
 from .paths import config_file, default_trust_key_file, reject_inside_work_tree, state_dir
 from .git import run_git
 from .registry import RepoInfo, register, resolve_repo
+from .sessions import append_round, load_session
 from .runs import (
     MODES,
     RUN_SCHEMA,
@@ -50,6 +51,7 @@ def add_local_review_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--remote", default=None, help="remote whose tracking branch is the push target")
     parser.add_argument("--base", default=None, help="base ref (default: origin/main, origin/master, main, master, as full ref names)")
     parser.add_argument("--head", default="HEAD", help="revision to review (default: HEAD)")
+    parser.add_argument("--session", default=None, help="attach this bounded review session")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--staged", dest="mode", action="store_const", const="staged", help="review the index")
     mode.add_argument("--committed", dest="mode", action="store_const", const="committed", help="review commits only")
@@ -217,6 +219,10 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
     if args.branch_label is not None:
         check_branch_label(info.root, args.branch_label)
     state = reject_inside_work_tree(state_dir(env), info.root, "state directory")
+    if args.session is not None:
+        session = load_session(state, info.repo_id, args.session)
+        if session.state not in ("running", "paused"):
+            raise ConfigError(f"session {args.session} is not accepting reviews ({session.state})")
     key_path = reject_inside_work_tree(
         Path(args.trust_key_file) if args.trust_key_file else default_trust_key_file(env), info.root, "trust key file"
     )
@@ -278,6 +284,10 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
                     changed_files=list(collected.changed_files),
                     diff_truncated=collected.diff_truncated,
                 )
+                if args.session is not None:
+                    load_session(state, info.repo_id, args.session)
+                    if not isinstance(record["head_sha"], str) or not isinstance(record["branch"], str):
+                        raise ConfigError("attached session review did not resolve a head and branch")
                 run_review(
                     manifest_path=staged.manifest_path,
                     trusted_root=staged.trusted_root,
@@ -302,6 +312,16 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
                 error=_error_text(exc, [local.api_key, *url_secrets(local.settings.api_base_url)]),
             )
             write_run_record(run_dir, record)
+            if args.session is not None and isinstance(record.get("head_sha"), str) and isinstance(record.get("branch"), str):
+                append_round(
+                    state,
+                    info.repo_id,
+                    args.session,
+                    open_p1=False,
+                    unverifiable=True,
+                    expected_head_sha=record["head_sha"],
+                    expected_branch=record["branch"],
+                )
             raise
 
         summary = summarize_trailer(review_md)
@@ -320,6 +340,16 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
             exit_code=exit_code,
         )
         write_run_record(run_dir, record)
+        if args.session is not None:
+            append_round(
+                state,
+                info.repo_id,
+                args.session,
+                open_p1=counts.get("p1", 0) > 0,
+                unverifiable=not valid or record["status"] in ("UNVERIFIABLE", "MALFORMED-TRAILER", STATUS_ERROR_AFTER_REPLY),
+                expected_head_sha=record["head_sha"],
+                expected_branch=record["branch"],
+            )
 
     if args.json:
         print(json.dumps({"run": record, "run_dir": str(run_dir)}, indent=2, sort_keys=True))
