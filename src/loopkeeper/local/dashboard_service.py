@@ -14,6 +14,7 @@ from ..errors import ConfigError
 from .assurance import build_assurance_summary
 from .git import run_git_capped
 from .history import build_local_history
+from .locks import METADATA_LOCK_TIMEOUT, review_lock
 from .registry import load_registry, load_registry_page, resolve_repo
 from .review import check_branch_label
 from .runs import RUN_ID_RE, read_run_record, runs_root
@@ -374,11 +375,12 @@ def setup_apply_registered(
     plan: SetupPlan,
     expected_digest: str,
 ) -> dict[str, object]:
-    entry = _registered_entry(state, repo_id)
-    local_env = _env_for_state(state, env)
-    applied = setup_apply(Path(entry["path"]), local_env, plan, expected_digest)
-    hook_step = next((step for step in plan.steps if step.item == "hook"), None)
-    return {
-        "applied": applied.to_dict(),
-        **setup_view(state, repo_id, env=local_env, hook=hook_step is None or hook_step.action != "skip"),
-    }
+    with review_lock(state, repo_id, METADATA_LOCK_TIMEOUT):
+        entry = _registered_entry(state, repo_id)
+        local_env = _env_for_state(state, env)
+        applied = setup_apply(Path(entry["path"]), local_env, plan, expected_digest)
+        hook_step = next((step for step in plan.steps if step.item == "hook"), None)
+        return {
+            "applied": applied.to_dict(),
+            **setup_view(state, repo_id, env=local_env, hook=hook_step is None or hook_step.action != "skip"),
+        }
