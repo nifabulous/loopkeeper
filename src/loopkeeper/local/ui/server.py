@@ -18,6 +18,7 @@ from pathlib import Path
 from .security import LaunchSecrets, expected_host, expected_origin, new_launch_secrets
 
 MAX_BODY_BYTES = 2_000_000
+REQUEST_HEADER_DEADLINE_SECONDS = 10.0
 REQUEST_BODY_DEADLINE_SECONDS = 10.0
 _SECURITY_HEADERS = {
     "Cache-Control": "no-store",
@@ -42,6 +43,11 @@ class _DashboardServer(ThreadingHTTPServer):
         super().__init__(address, handler)
         self.state = state
         self.launch = launch
+
+    def get_request(self):
+        request, client_address = super().get_request()
+        request.settimeout(REQUEST_HEADER_DEADLINE_SECONDS)
+        return request, client_address
 
 
 class _Handler(BaseHTTPRequestHandler):

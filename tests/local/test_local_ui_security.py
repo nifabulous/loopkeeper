@@ -134,3 +134,17 @@ def test_incomplete_body_hits_an_absolute_deadline(running_server, monkeypatch):
         assert b"408" in response
     finally:
         sock.close()
+
+
+def test_incomplete_headers_hit_an_absolute_deadline(running_server, monkeypatch):
+    import loopkeeper.local.ui.server as server_module
+
+    monkeypatch.setattr(server_module, "REQUEST_HEADER_DEADLINE_SECONDS", 0.05)
+    server, _secrets = running_server
+    sock = socket.create_connection(("127.0.0.1", server.server_port), timeout=2)
+    try:
+        sock.sendall(f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{server.server_port}\r\n".encode("ascii"))
+        response = sock.recv(4096)
+        assert response == b"" or b"408" in response
+    finally:
+        sock.close()
