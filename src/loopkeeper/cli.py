@@ -497,6 +497,12 @@ def _cmd_assurance(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_ui(args: argparse.Namespace) -> int:
+    from .local.ui.server import cmd_ui
+
+    return cmd_ui(args)
+
+
 def _cmd_hooks(args: argparse.Namespace) -> int:
     from .local.hooks import cmd_hooks
 
@@ -879,6 +885,10 @@ def build_parser() -> argparse.ArgumentParser:
     assurance_p.add_argument("--repo", default=None)
     assurance_p.add_argument("--branch", default=None)
     assurance_p.add_argument("--json", action="store_true")
+    from .local.ui.server import add_ui_arguments
+
+    ui_p = subparsers.add_parser("ui", help="run the secure localhost dashboard")
+    add_ui_arguments(ui_p)
     hooks_p = subparsers.add_parser("hooks", help="install the pre-push hook, or run its gate")
     add_hooks_arguments(hooks_p)
     init_p = subparsers.add_parser("init", help="set up local review in this repository (never commits or pushes)")
@@ -903,6 +913,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "findings": _cmd_findings,
     "sessions": _cmd_sessions,
     "assurance": _cmd_assurance,
+    "ui": _cmd_ui,
     "hooks": _cmd_hooks,
     "init": _cmd_init,
     "status": _cmd_status,
