@@ -436,9 +436,11 @@ def build_local_history(
     branch: str,
     selected_head: str,
     pr: int | None = None,
+    entries: Sequence[tuple[Path, Mapping[str, object]]] | None = None,
 ) -> LocalHistory:
     """The branch's reviews of the change as a Schema 1 history, plus segment and head information."""
-    runs = branch_runs(state, repo_id, list_run_entries(state, repo_id), branch)
+    source_entries = list_run_entries(state, repo_id) if entries is None else entries
+    runs = branch_runs(state, repo_id, source_entries, branch)
     sequence = {str(record["run_id"]): index + 1 for index, record in enumerate(runs)}
     tip = run_git(root, ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"], allow_failure=True)
     kept, segment, no_decision = select_history(root, runs, selected_head, branch_tip=(tip or "").strip() or None)

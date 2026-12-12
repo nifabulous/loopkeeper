@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Read-only localhost dashboard services and API routes: registered repositories,
+  local branches, change assurance, review runs, finding detail, setup readiness
+  and preview, plus the capability guide. These routes reuse the CLI's status,
+  history, assurance and setup authorities and never invoke a model.
 - Bounded operational sessions: `loopkeeper sessions start|list|show|resume|cancel`.
   Sessions pause at the soft gate, stop at the hard cap or repeated stuck and
   unverifiable rounds, and never affect the arbiter or push gate. Attach a

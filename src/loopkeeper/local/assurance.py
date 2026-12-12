@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Mapping
 
@@ -140,17 +141,25 @@ def _next_action(freshness: str, record: Mapping[str, object] | None, arbiter: M
     return "continue the review loop"
 
 
-def build_assurance_summary(root: Path, state: Path, *, branch: str | None = None) -> AssuranceSummary:
+def build_assurance_summary(
+    root: Path,
+    state: Path,
+    *,
+    branch: str | None = None,
+    env: Mapping[str, str] | None = None,
+    entries: Sequence[tuple[Path, Mapping[str, object]]] | None = None,
+) -> AssuranceSummary:
     info = resolve_repo(root)
+    current_env = dict(os.environ) if env is None else dict(env)
     selected_branch = branch or default_branch(info.root)
     head_sha = resolve_selected_head(info.root, selected_branch, None)
-    status = collect_status(info, os.environ)
-    entries = list_run_entries(state, info.repo_id)
-    branch_entries = [(path, record) for path, record in entries if record.get("branch") == selected_branch]
+    status = collect_status(info, current_env)
+    source_entries = list_run_entries(state, info.repo_id) if entries is None else entries
+    branch_entries = [(path, record) for path, record in source_entries if record.get("branch") == selected_branch]
     latest = branch_entries[-1] if branch_entries else None
     record = latest[1] if latest else None
     run_dir = latest[0] if latest else None
-    freshness = _freshness(record, head_sha, os.environ, info.root) if record else "missing"
+    freshness = _freshness(record, head_sha, current_env, info.root) if record else "missing"
 
     local = None
     arbiter = None
@@ -163,6 +172,7 @@ def build_assurance_summary(root: Path, state: Path, *, branch: str | None = Non
                 info.slug,
                 branch=selected_branch,
                 selected_head=head_sha,
+                entries=source_entries,
             )
             arbiter = arbitrate(local)
         except ConfigError:

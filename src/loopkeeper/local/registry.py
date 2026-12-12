@@ -19,7 +19,15 @@ from pathlib import Path
 from ..errors import ConfigError, TrustError
 from .git import run_git
 from .locks import METADATA_LOCK_TIMEOUT, metadata_lock, review_lock
-from .paths import atomic_write_text, dump_json, load_json_strict, reject_inside_work_tree, state_dir
+from .paths import (
+    MAX_JSON_BYTES,
+    atomic_write_text,
+    check_regular_file,
+    dump_json,
+    load_json_strict,
+    reject_inside_work_tree,
+    state_dir,
+)
 from .runs import RUN_ID_RE
 
 REGISTRY_SCHEMA = 1
@@ -79,6 +87,98 @@ def _registry_path(state: Path) -> Path:
     return state / "registry.json"
 
 
+class _RegistryJsonStream:
+    """Small streaming reader for the registry's top-level object.
+
+    The dashboard only needs a bounded page of ``repos``. It parses one root
+    member and one repository entry at a time, so a large registry cannot turn
+    a read-only dashboard request into a full in-memory enumeration.
+    """
+
+    def __init__(self, path: Path):
+        check_regular_file(path, "registry")
+        if path.stat().st_size > MAX_JSON_BYTES:
+            raise ConfigError(f"registry is corrupt (larger than {MAX_JSON_BYTES} bytes): {path}")
+        self.path = path
+        self.handle = path.open("r", encoding="utf-8")
+        self.buffer = ""
+        self.eof = False
+
+    def __enter__(self) -> "_RegistryJsonStream":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.handle.close()
+
+    def _fill(self) -> None:
+        if self.eof:
+            return
+        try:
+            chunk = self.handle.read(64 * 1024)
+        except UnicodeDecodeError as exc:
+            raise ConfigError(f"registry is corrupt ({exc.__class__.__name__}): {self.path}") from None
+        if chunk:
+            self.buffer += chunk
+        else:
+            self.eof = True
+
+    def _trim_space(self) -> None:
+        while True:
+            index = 0
+            while index < len(self.buffer) and self.buffer[index] in " \t\r\n":
+                index += 1
+            if index:
+                self.buffer = self.buffer[index:]
+            if self.buffer or self.eof:
+                return
+            self._fill()
+
+    def peek(self) -> str | None:
+        self._trim_space()
+        return self.buffer[0] if self.buffer else None
+
+    def take(self, expected: str) -> None:
+        self._trim_space()
+        if not self.buffer or self.buffer[0] != expected:
+            raise ConfigError(f"registry is corrupt (expected {expected!r}): {self.path}")
+        self.buffer = self.buffer[1:]
+
+    def value(self) -> object:
+        decoder = json.JSONDecoder()
+        while True:
+            self._trim_space()
+            if not self.buffer and self.eof:
+                raise ConfigError(f"registry is corrupt (unexpected end of file): {self.path}")
+            try:
+                value, end = decoder.raw_decode(self.buffer)
+            except json.JSONDecodeError as exc:
+                if self.eof:
+                    raise ConfigError(f"registry is corrupt ({exc.__class__.__name__}): {self.path}") from None
+                self._fill()
+                continue
+            self.buffer = self.buffer[end:]
+            return value
+
+    def finish(self) -> None:
+        self._trim_space()
+        while not self.eof:
+            self._fill()
+            self._trim_space()
+        if self.buffer:
+            raise ConfigError(f"registry is corrupt (trailing data): {self.path}")
+
+
+def _validate_registry_entry(repo_id: object, entry: object, path: Path) -> None:
+    if (
+        not isinstance(repo_id, str)
+        or not _REPO_ID_RE.match(repo_id)
+        or not isinstance(entry, dict)
+        or set(entry) != _ENTRY_KEYS
+        or not all(isinstance(value, str) for value in entry.values())
+    ):
+        raise ConfigError(f"registry is corrupt (bad entry {repo_id!r}): {path}")
+
+
 def load_registry(state: Path) -> dict[str, dict[str, str]]:
     """Read the registry without a lock (writes are atomic). Corrupt files raise."""
     path = _registry_path(state)
@@ -91,14 +191,78 @@ def load_registry(state: Path) -> dict[str, dict[str, str]]:
     if not isinstance(repos, dict):
         raise ConfigError(f"registry is corrupt (repos must be an object): {path}")
     for repo_id, entry in repos.items():
-        if (
-            not _REPO_ID_RE.match(repo_id)
-            or not isinstance(entry, dict)
-            or set(entry) != _ENTRY_KEYS
-            or not all(isinstance(value, str) for value in entry.values())
-        ):
-            raise ConfigError(f"registry is corrupt (bad entry {repo_id!r}): {path}")
+        _validate_registry_entry(repo_id, entry, path)
     return repos
+
+
+def load_registry_page(state: Path, limit: int) -> tuple[dict[str, dict[str, str]], bool]:
+    """Read at most *limit* repository entries and one sentinel entry.
+
+    ``truncated`` is true when the registry has more entries than the page.
+    A complete registry at or below the limit is validated exactly like
+    :func:`load_registry`; a truncated page stops before parsing the remaining
+    entries and is never presented as a complete workspace.
+    """
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("registry page limit must be a positive integer")
+    path = _registry_path(state)
+    if not path.exists() and not path.is_symlink():
+        return {}, False
+    entries: dict[str, dict[str, str]] = {}
+    seen_root: set[str] = set()
+    seen_repo_ids: set[str] = set()
+    schema: object = None
+    with _RegistryJsonStream(path) as stream:
+        stream.take("{")
+        while True:
+            if stream.peek() == "}":
+                stream.take("}")
+                break
+            key = stream.value()
+            if not isinstance(key, str) or key in seen_root:
+                raise ConfigError(f"registry is corrupt (duplicate or non-text root key): {path}")
+            seen_root.add(key)
+            stream.take(":")
+            if key == "schema":
+                schema = stream.value()
+            elif key == "repos":
+                stream.take("{")
+                truncated = False
+                while True:
+                    if stream.peek() == "}":
+                        stream.take("}")
+                        break
+                    repo_id = stream.value()
+                    if not isinstance(repo_id, str) or repo_id in seen_repo_ids:
+                        raise ConfigError(f"registry is corrupt (duplicate or non-text repository ID): {path}")
+                    seen_repo_ids.add(repo_id)
+                    stream.take(":")
+                    entry = stream.value()
+                    _validate_registry_entry(repo_id, entry, path)
+                    if len(entries) < limit:
+                        assert isinstance(entry, dict)
+                        entries[repo_id] = dict(entry)
+                    else:
+                        truncated = True
+                        break
+                    separator = stream.peek()
+                    if separator == ",":
+                        stream.take(",")
+                    elif separator != "}":
+                        raise ConfigError(f"registry is corrupt (expected a repository separator): {path}")
+                if truncated:
+                    return entries, True
+            else:
+                stream.value()
+            separator = stream.peek()
+            if separator == ",":
+                stream.take(",")
+            elif separator != "}":
+                raise ConfigError(f"registry is corrupt (expected a root separator): {path}")
+        if seen_root != {"schema", "repos"} or schema != REGISTRY_SCHEMA:
+            raise ConfigError(f"registry is corrupt (expected schema {REGISTRY_SCHEMA} with repos): {path}")
+        stream.finish()
+    return entries, False
 
 
 def _save_registry(state: Path, repos: dict[str, dict[str, str]]) -> None:

@@ -1,0 +1,217 @@
+"""Read-only dashboard API routes expose the shared local services."""
+
+from __future__ import annotations
+
+import json
+from urllib.parse import quote
+
+from loopkeeper.cli import main
+from loopkeeper.local.registry import register, remove_repo, resolve_repo
+from loopkeeper.local.ui.api import dispatch_get
+
+
+def _registered(repo, state):
+    info = resolve_repo(repo)
+    register(state, info)
+    return info
+
+
+def test_workspace_and_branch_routes_return_registered_repository_views(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+
+    status, workspace = dispatch_get(state, "/api/v1/workspace")
+    assert status == 200
+    assert workspace["repos"][0]["repo_id"] == info.repo_id
+    assert workspace["truncated"] is False
+
+    status, branches = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/branches")
+    assert status == 200
+    assert {item["branch"] for item in branches["branches"]} >= {"main", "feature"}
+    feature = next(item for item in branches["branches"] if item["branch"] == "feature")
+    assert feature["freshness"] == "missing"
+    assert feature["head_reviewed"] is False
+
+
+def test_change_setup_and_finding_routes_use_shared_views(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+
+    status, change = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/changes/{quote('feature', safe='')}")
+    assert status == 200
+    assert change["branch"] == "feature"
+    assert change["assurance"]["freshness"] == "missing"
+    assert change["runs"] == []
+    assert change["runs_truncated"] is False
+
+    status, setup = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/setup")
+    assert status == 200
+    assert setup["status"]["repo"] == "local/repo"
+    assert setup["plan"]["repo"] == "local/repo"
+    assert len(setup["plan_digest"]) == 64
+
+    status, body = dispatch_get(
+        state,
+        f"/api/v1/repos/{info.repo_id}/findings/{quote('feature', safe='')}/missing-finding",
+    )
+    assert status == 404
+    assert body["error"] == "finding not found"
+
+
+def test_run_lookup_and_guide_are_bounded_and_unknown_routes_are_not_found(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+
+    status, guide = dispatch_get(state, "/api/v1/guide")
+    assert status == 200
+    assert {item["name"] for item in guide["commands"]} >= {"local-review", "status", "init"}
+    assert "credential" in " ".join(guide["safety"]).lower()
+
+    status, body = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/runs/not-a-run")
+    assert status == 404
+    assert body["error"] == "run not found"
+
+    status, body = dispatch_get(state, "/api/v1/not-a-route")
+    assert status == 404
+    assert body["error"] == "not found"
+
+
+def test_dashboard_services_refuse_state_inside_a_registered_work_tree(repo, isolated_env):
+    info = resolve_repo(repo)
+    state = repo / ".loopkeeper-state"
+    register(state, info)
+
+    status, body = dispatch_get(state, "/api/v1/workspace")
+    assert status == 400
+    assert "outside the reviewed work tree" in body["error"]
+
+
+def test_dashboard_enumeration_limits_are_explicit_and_observable(repo, isolated_env, tmp_path, monkeypatch):
+    from loopkeeper.local import dashboard_service
+
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+
+    monkeypatch.setattr(dashboard_service, "MAX_WORKSPACE_REPOS", 1)
+    monkeypatch.setattr(
+        dashboard_service,
+        "load_registry_page",
+        lambda _state, _limit: (
+            {info.repo_id: {"path": str(repo), "slug": info.slug, "added_at": "now"}},
+            True,
+        ),
+    )
+    status, workspace = dispatch_get(state, "/api/v1/workspace")
+    assert status == 200
+    assert len(workspace["repos"]) == 1
+    assert workspace["truncated"] is True
+
+    monkeypatch.setattr(dashboard_service, "MAX_BRANCH_LIST_BYTES", 1)
+    status, body = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/branches")
+    assert status == 400
+    assert "branch listing exceeds the dashboard limit" in body["error"]
+
+
+def test_registry_page_reads_only_a_bounded_prefix(tmp_path):
+    from loopkeeper.local.registry import load_registry_page
+
+    state = tmp_path / "state"
+    state.mkdir()
+    entries = {
+        f"{index:016x}": {"path": f"/repo/{index}", "slug": f"local/{index}", "added_at": "now"}
+        for index in range(5)
+    }
+    (state / "registry.json").write_text(json.dumps({"schema": 1, "repos": entries}), encoding="utf-8")
+
+    page, truncated = load_registry_page(state, 2)
+    assert list(page) == ["0000000000000000", "0000000000000001"]
+    assert truncated is True
+
+
+def test_branch_and_finding_routes_surface_a_completed_local_review(
+    repo, isolated_env, tmp_path, monkeypatch, model_env, fake_model
+):
+    state = tmp_path / "state"
+    monkeypatch.setenv("LOOPKEEPER_STATE_DIR", str(state))
+    info = _registered(repo, state)
+    fake_model.text = (
+        "Found one issue.\n\n"
+        '<!-- loopkeeper-verdict: {"schema":2,"verdict":"BLOCK","findings":['
+        '{"sev":"P2","state":"NEW","file":"app.py","cat":"functional","id":"v2-print"}]} -->'
+    )
+    assert main(["local-review", "--repo", str(repo), "--committed", "--base", "main"]) == 0
+
+    status, branches = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/branches")
+    assert status == 200
+    feature = next(item for item in branches["branches"] if item["branch"] == "feature")
+    assert feature["run_count"] == 1
+    assert feature["head_reviewed"] is True
+
+    status, change = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/changes/feature")
+    assert status == 200
+    run_id = change["runs"][0]["run_id"]
+    assert change["assurance"]["findings"][0]["id"] == "v2-print"
+
+    status, run = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/runs/{run_id}")
+    assert status == 200
+    assert run["run_id"] == run_id
+
+    status, finding = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/findings/feature/v2-print")
+    assert status == 200
+    assert finding["finding"]["id"] == "v2-print"
+
+    from loopkeeper.local import dashboard_service
+
+    monkeypatch.setattr(dashboard_service, "MAX_CHANGE_RUNS", 0)
+    status, limited_change = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/changes/feature")
+    assert status == 200
+    assert limited_change["runs"] == []
+    assert limited_change["runs_truncated"] is True
+
+    assert remove_repo(state, info.repo_id, purge=False).unregistered is True
+    status, body = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/runs/{run_id}")
+    assert status == 404
+    assert body["error"] == f"repository {info.repo_id} is not registered"
+
+
+def test_run_directory_scan_stops_after_limit_sentinel(repo, isolated_env, tmp_path, monkeypatch):
+    from loopkeeper.local import dashboard_service
+
+    info = resolve_repo(repo)
+    state = tmp_path / "state"
+    runs_root = state / "repos" / info.repo_id / "runs"
+    runs_root.mkdir(parents=True)
+    for index in range(5):
+        (runs_root / f"20261212T000000{index:06d}Z-{index + 1:08x}").mkdir()
+
+    real_scandir = dashboard_service.os.scandir
+    seen = 0
+    limit = 2
+
+    def guarded_scandir(path):
+        iterator = real_scandir(path)
+
+        class GuardedIterator:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                iterator.close()
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                nonlocal seen
+                item = next(iterator)
+                seen += 1
+                assert seen <= limit + 1
+                return item
+
+        return GuardedIterator()
+
+    monkeypatch.setattr(dashboard_service.os, "scandir", guarded_scandir)
+    candidates, truncated = dashboard_service._run_directories(state, info.repo_id, limit)
+    assert len(candidates) == limit + 1
+    assert truncated is True
+    assert seen == limit + 1

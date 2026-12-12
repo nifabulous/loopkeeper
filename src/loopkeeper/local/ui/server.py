@@ -153,7 +153,10 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/api/v1/bootstrap":
             self._json(200, {"csrf": self.server.launch.csrf})
             return
-        self._json(404, {"error": "not found"})
+        from .api import dispatch_get
+
+        status, body = dispatch_get(self.server.state, self.path)
+        self._json(status, body)
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
         if not self._authorized(state_changing=True):
