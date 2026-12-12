@@ -6,6 +6,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Bounded operational sessions: `loopkeeper sessions start|list|show|resume|cancel`.
+  Sessions pause at the soft gate, stop at the hard cap or repeated stuck and
+  unverifiable rounds, and never affect the arbiter or push gate.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

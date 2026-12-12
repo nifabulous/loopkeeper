@@ -102,6 +102,21 @@ Annotations are for human context only. They do not close findings, change
 review memory, alter history, or affect the arbiter or push gate. If a finding
 ID appears more than once in a run, provide both `--file` and `--category`.
 
+Sessions are bounded operational coordination. They can pause for a human at
+the soft gate, stop at the hard cap, and be cancelled without changing the
+review history or push decision:
+
+```text
+loopkeeper sessions start --repo PATH --branch NAME --head REV --json
+loopkeeper sessions list --repo PATH --json
+loopkeeper sessions show --repo PATH --session SESSION_ID --json
+loopkeeper sessions resume --repo PATH --session SESSION_ID --json
+loopkeeper sessions cancel --repo PATH --session SESSION_ID --json
+```
+
+Session state is advisory metadata. A session cannot bypass a fresh review,
+close a P1, or authorize a protected push.
+
 Removing a repository normally unregisters it while retaining its local runs:
 
 ```text
