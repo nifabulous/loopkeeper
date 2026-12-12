@@ -1,0 +1,255 @@
+"""Application services shared by the CLI and localhost dashboard."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..errors import ConfigError
+from .assurance import build_assurance_summary
+from .git import run_git
+from .history import build_local_history
+from .registry import load_registry, resolve_repo
+from .review import check_branch_label
+from .runs import RUN_ID_RE, list_run_entries
+from .setup import SetupPlan, apply_init, collect_status, plan_init
+from .paths import reject_inside_work_tree, state_dir
+
+
+@dataclass(frozen=True)
+class RepoView:
+    repo_id: str
+    slug: str
+    path: str
+    protection: str
+    protection_reason: str
+    base_ref: str | None
+    head_sha: str | None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "repo_id": self.repo_id,
+            "slug": self.slug,
+            "path": self.path,
+            "protection": self.protection,
+            "protection_reason": self.protection_reason,
+            "base_ref": self.base_ref,
+            "head_sha": self.head_sha,
+        }
+
+
+@dataclass(frozen=True)
+class WorkspaceView:
+    repos: tuple[RepoView, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return {"repos": [repo.to_dict() for repo in self.repos]}
+
+
+@dataclass(frozen=True)
+class ChangeView:
+    repo: RepoView
+    branch: str
+    assurance: dict[str, object]
+    runs: tuple[dict[str, object], ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "repo": self.repo.to_dict(),
+            "branch": self.branch,
+            "assurance": self.assurance,
+            "runs": list(self.runs),
+        }
+
+
+@dataclass(frozen=True)
+class BranchView:
+    branch: str
+    head_sha: str
+    run_count: int
+    freshness: str
+    gate: dict[str, object]
+    arbiter: dict[str, object] | None
+    segment: dict[str, object] | None
+    head_reviewed: bool
+    no_decision_reason: str | None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "branch": self.branch,
+            "head_sha": self.head_sha,
+            "run_count": self.run_count,
+            "freshness": self.freshness,
+            "gate": self.gate,
+            "arbiter": self.arbiter,
+            "segment": self.segment,
+            "head_reviewed": self.head_reviewed,
+            "no_decision_reason": self.no_decision_reason,
+        }
+
+
+_BRANCH_RECORD_RE = re.compile(r"^(?P<branch>[^\x00]+)\x00(?P<head>[0-9a-f]+)$")
+
+
+def _env_for_state(state: Path, env: Mapping[str, str] | None = None) -> dict[str, str]:
+    return {**(os.environ if env is None else env), "LOOPKEEPER_STATE_DIR": str(state)}
+
+
+def _repo_view(
+    state: Path, repo_id: str, entry: dict[str, str], *, env: Mapping[str, str] | None = None
+) -> RepoView:
+    root = Path(entry["path"])
+    info = resolve_repo(root)
+    reject_inside_work_tree(state, info.root, "state directory")
+    status = collect_status(info, _env_for_state(state, env))
+    return RepoView(
+        repo_id=repo_id,
+        slug=entry["slug"],
+        path=str(info.root),
+        protection=status.protection,
+        protection_reason=status.protection_reason,
+        base_ref=status.base_ref,
+        head_sha=status.head_sha,
+    )
+
+
+def workspace_view(state: Path, *, env: Mapping[str, str] | None = None) -> WorkspaceView:
+    repos = load_registry(state)
+    views: list[RepoView] = []
+    for repo_id, entry in sorted(repos.items(), key=lambda item: item[1]["slug"]):
+        views.append(_repo_view(state, repo_id, entry, env=env))
+    return WorkspaceView(tuple(views))
+
+
+def _registered_entry(state: Path, repo_id: str) -> dict[str, str]:
+    repos = load_registry(state)
+    entry = repos.get(repo_id)
+    if entry is None:
+        raise ConfigError(f"repository {repo_id} is not registered")
+    info = resolve_repo(Path(entry["path"]))
+    reject_inside_work_tree(state, info.root, "state directory")
+    return entry
+
+
+def change_view(
+    state: Path, repo_id: str, branch: str, *, env: Mapping[str, str] | None = None
+) -> ChangeView:
+    entry = _registered_entry(state, repo_id)
+    local_env = _env_for_state(state, env)
+    repo = _repo_view(state, repo_id, entry, env=local_env)
+    root = Path(entry["path"])
+    check_branch_label(root, branch)
+    assurance = build_assurance_summary(root, state, branch=branch, env=local_env).to_dict()
+    runs = tuple(record for _path, record in list_run_entries(state, repo_id) if record.get("branch") == branch)
+    return ChangeView(repo=repo, branch=branch, assurance=assurance, runs=runs)
+
+
+def _local_branches(root: Path) -> dict[str, str]:
+    output = run_git(root, ["for-each-ref", "--format=%(refname:short)%00%(objectname)", "refs/heads"])
+    branches: dict[str, str] = {}
+    for line in (output or "").splitlines():
+        match = _BRANCH_RECORD_RE.fullmatch(line)
+        if match is None:
+            raise ConfigError("git returned an invalid local branch listing")
+        branches[match.group("branch")] = match.group("head")
+    return branches
+
+
+def branch_views(state: Path, repo_id: str, *, env: Mapping[str, str] | None = None) -> tuple[BranchView, ...]:
+    """Return local branches with the same assurance and arbitration evidence as a change view."""
+    entry = _registered_entry(state, repo_id)
+    root = Path(entry["path"])
+    local_env = _env_for_state(state, env)
+    entries = list_run_entries(state, repo_id)
+    branches = _local_branches(root)
+
+    views: list[BranchView] = []
+    for branch, head_sha in sorted(branches.items()):
+        assurance = build_assurance_summary(root, state, branch=branch, env=local_env).to_dict()
+        local = build_local_history(root, state, repo_id, entry["slug"], branch=branch, selected_head=head_sha)
+        runs = sum(1 for _path, record in entries if record.get("mode") == "committed" and record.get("branch") == branch)
+        views.append(
+            BranchView(
+                branch=branch,
+                head_sha=head_sha,
+                run_count=runs,
+                freshness=str(assurance["freshness"]),
+                gate=dict(assurance["gate"]),
+                arbiter=dict(assurance["arbiter"]) if isinstance(assurance.get("arbiter"), dict) else None,
+                segment=local.segment.to_dict(),
+                head_reviewed=local.head_reviewed,
+                no_decision_reason=local.no_decision_reason,
+            )
+        )
+    return tuple(views)
+
+
+def setup_view(
+    state: Path, repo_id: str, *, env: Mapping[str, str] | None = None, hook: bool = True
+) -> dict[str, object]:
+    entry = _registered_entry(state, repo_id)
+    local_env = _env_for_state(state, env)
+    info = resolve_repo(Path(entry["path"]))
+    status = collect_status(info, local_env)
+    plan = setup_preview(info.root, local_env, hook=hook)
+    return {
+        "status": status.to_dict(),
+        "plan": plan.to_dict(),
+        "plan_digest": plan_digest(plan),
+    }
+
+
+def run_view(state: Path, repo_id: str, run_id: str) -> dict[str, object]:
+    if RUN_ID_RE.fullmatch(run_id) is None:
+        raise ConfigError("run not found")
+    for _path, record in list_run_entries(state, repo_id):
+        if record.get("run_id") == run_id:
+            if record.get("repo_id") != repo_id:
+                raise ConfigError("run record belongs to another repository")
+            return record
+    raise ConfigError("run not found")
+
+
+def finding_view(
+    state: Path, repo_id: str, branch: str, finding_id: str, *, env: Mapping[str, str] | None = None
+) -> dict[str, object]:
+    change = change_view(state, repo_id, branch, env=env)
+    findings = change.assurance.get("findings")
+    if not isinstance(findings, list):
+        raise ConfigError("finding not found")
+    finding = next((item for item in findings if isinstance(item, dict) and item.get("id") == finding_id), None)
+    if finding is None:
+        raise ConfigError("finding not found")
+    dispositions = change.assurance.get("dispositions")
+    disposition = None
+    if isinstance(dispositions, list):
+        disposition = next(
+            (item for item in dispositions if isinstance(item, dict) and item.get("id") == finding_id), None
+        )
+    return {"repo": change.repo.to_dict(), "branch": branch, "finding": finding, "disposition": disposition}
+
+
+def setup_preview(repo_path: Path, env: Mapping[str, str], *, hook: bool = True) -> SetupPlan:
+    info = resolve_repo(repo_path)
+    state = reject_inside_work_tree(state_dir(env), info.root, "state directory")
+    # The plan itself is the authority for setup preview. ``state`` is resolved above
+    # to apply the same outside-work-tree rule as the CLI.
+    _ = state
+    return plan_init(info, env, hook=hook)
+
+
+def plan_digest(plan: SetupPlan) -> str:
+    encoded = json.dumps(plan.to_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def setup_apply(repo_path: Path, env: Mapping[str, str], plan: SetupPlan, expected_digest: str) -> SetupPlan:
+    if plan_digest(plan) != expected_digest:
+        raise ConfigError("setup plan is stale; request a new preview")
+    info = resolve_repo(repo_path)
+    return apply_init(info, env, plan)

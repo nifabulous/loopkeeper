@@ -7,6 +7,7 @@ import socket
 import threading
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 
 import pytest
 
@@ -93,6 +94,37 @@ def test_browser_bootstrap_exchanges_fragment_token_for_csrf(running_server):
     status, _headers, body = _request(server, path="/api/v1/bootstrap", headers=headers)
     assert status == 200
     assert json.loads(body)["csrf"] == secrets.csrf
+
+
+def test_authorized_read_only_routes_use_dashboard_services(running_server, repo):
+    from loopkeeper.local.registry import register, resolve_repo
+
+    server, secrets = running_server
+    info = resolve_repo(repo)
+    register(server.state, info)
+    headers = {
+        "Host": f"127.0.0.1:{server.server_port}",
+        "X-Loopkeeper-Token": secrets.token,
+    }
+
+    status, _response_headers, body = _request(server, path="/api/v1/workspace", headers=headers)
+    assert status == 200
+    assert json.loads(body)["repos"][0]["repo_id"] == info.repo_id
+
+    status, _response_headers, body = _request(
+        server,
+        path=f"/api/v1/repos/{info.repo_id}/changes/{quote('feature', safe='')}",
+        headers=headers,
+    )
+    assert status == 200
+    assert json.loads(body)["assurance"]["freshness"] == "missing"
+
+    status, _response_headers, _body = _request(
+        server,
+        path="/api/v1/workspace",
+        headers={"Host": headers["Host"]},
+    )
+    assert status == 403
 
 
 def test_origins_and_request_bodies_are_bounded(running_server):

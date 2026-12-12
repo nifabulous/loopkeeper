@@ -1,0 +1,116 @@
+"""Read-only dashboard API routes expose the shared local services."""
+
+from __future__ import annotations
+
+from urllib.parse import quote
+
+from loopkeeper.cli import main
+from loopkeeper.local.registry import register, resolve_repo
+from loopkeeper.local.ui.api import dispatch_get
+
+
+def _registered(repo, state):
+    info = resolve_repo(repo)
+    register(state, info)
+    return info
+
+
+def test_workspace_and_branch_routes_return_registered_repository_views(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+
+    status, workspace = dispatch_get(state, "/api/v1/workspace")
+    assert status == 200
+    assert workspace["repos"][0]["repo_id"] == info.repo_id
+
+    status, branches = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/branches")
+    assert status == 200
+    assert {item["branch"] for item in branches["branches"]} >= {"main", "feature"}
+    feature = next(item for item in branches["branches"] if item["branch"] == "feature")
+    assert feature["freshness"] == "missing"
+    assert feature["head_reviewed"] is False
+
+
+def test_change_setup_and_finding_routes_use_shared_views(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+
+    status, change = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/changes/{quote('feature', safe='')}")
+    assert status == 200
+    assert change["branch"] == "feature"
+    assert change["assurance"]["freshness"] == "missing"
+    assert change["runs"] == []
+
+    status, setup = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/setup")
+    assert status == 200
+    assert setup["status"]["repo"] == "local/repo"
+    assert setup["plan"]["repo"] == "local/repo"
+    assert len(setup["plan_digest"]) == 64
+
+    status, body = dispatch_get(
+        state,
+        f"/api/v1/repos/{info.repo_id}/findings/{quote('feature', safe='')}/missing-finding",
+    )
+    assert status == 404
+    assert body["error"] == "finding not found"
+
+
+def test_run_lookup_and_guide_are_bounded_and_unknown_routes_are_not_found(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+
+    status, guide = dispatch_get(state, "/api/v1/guide")
+    assert status == 200
+    assert {item["name"] for item in guide["commands"]} >= {"local-review", "status", "init"}
+    assert "credential" in " ".join(guide["safety"]).lower()
+
+    status, body = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/runs/not-a-run")
+    assert status == 404
+    assert body["error"] == "run not found"
+
+    status, body = dispatch_get(state, "/api/v1/not-a-route")
+    assert status == 404
+    assert body["error"] == "not found"
+
+
+def test_dashboard_services_refuse_state_inside_a_registered_work_tree(repo, isolated_env):
+    info = resolve_repo(repo)
+    state = repo / ".loopkeeper-state"
+    register(state, info)
+
+    status, body = dispatch_get(state, "/api/v1/workspace")
+    assert status == 400
+    assert "outside the reviewed work tree" in body["error"]
+
+
+def test_branch_and_finding_routes_surface_a_completed_local_review(
+    repo, isolated_env, tmp_path, monkeypatch, model_env, fake_model
+):
+    state = tmp_path / "state"
+    monkeypatch.setenv("LOOPKEEPER_STATE_DIR", str(state))
+    info = _registered(repo, state)
+    fake_model.text = (
+        "Found one issue.\n\n"
+        '<!-- loopkeeper-verdict: {"schema":2,"verdict":"BLOCK","findings":['
+        '{"sev":"P2","state":"NEW","file":"app.py","cat":"functional","id":"v2-print"}]} -->'
+    )
+    assert main(["local-review", "--repo", str(repo), "--committed", "--base", "main"]) == 0
+
+    status, branches = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/branches")
+    assert status == 200
+    feature = next(item for item in branches["branches"] if item["branch"] == "feature")
+    assert feature["run_count"] == 1
+    assert feature["head_reviewed"] is True
+
+    status, change = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/changes/feature")
+    assert status == 200
+    run_id = change["runs"][0]["run_id"]
+    assert change["assurance"]["findings"][0]["id"] == "v2-print"
+
+    status, run = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/runs/{run_id}")
+    assert status == 200
+    assert run["run_id"] == run_id
+
+    status, finding = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/findings/feature/v2-print")
+    assert status == 200
+    assert finding["finding"]["id"] == "v2-print"
