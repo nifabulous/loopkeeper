@@ -36,6 +36,8 @@ loopkeeper = [
   "resources/manifests/*.json",
   "resources/agents/*.md",
   "resources/local/*",
+  "resources/skills/*.md",
+  "resources/skills/**/*.md",
 ]
 
 [tool.setuptools.dynamic]
