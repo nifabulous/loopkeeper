@@ -95,6 +95,41 @@ def test_state_changing_requests_require_origin_and_csrf(running_server):
     assert status == 404
 
 
+def test_setup_mutations_use_csrf_and_shared_plan_services(running_server, repo):
+    from loopkeeper.local.registry import register, resolve_repo
+
+    server, secrets = running_server
+    info = resolve_repo(repo)
+    register(server.state, info)
+    headers = {
+        "Host": f"127.0.0.1:{server.server_port}",
+        "Origin": f"http://127.0.0.1:{server.server_port}",
+        "X-Loopkeeper-Token": secrets.token,
+        "X-Loopkeeper-CSRF": secrets.csrf,
+        "Content-Type": "application/json",
+    }
+    body = b'{"hook":false}'
+    status, _response_headers, preview_body = _request(
+        server,
+        method="POST",
+        path=f"/api/v1/repos/{info.repo_id}/setup/preview",
+        headers=headers,
+        body=body,
+    )
+    assert status == 200
+    preview = json.loads(preview_body)
+    apply_body = json.dumps({"plan": preview["plan"], "plan_digest": "0" * 64}).encode("utf-8")
+    status, _response_headers, response_body = _request(
+        server,
+        method="POST",
+        path=f"/api/v1/repos/{info.repo_id}/setup/apply",
+        headers=headers,
+        body=apply_body,
+    )
+    assert status == 409
+    assert json.loads(response_body)["error"] == "setup plan is stale; request a new preview"
+
+
 def test_browser_bootstrap_exchanges_fragment_token_for_csrf(running_server):
     server, secrets = running_server
     headers = {"Host": f"127.0.0.1:{server.server_port}", "X-Loopkeeper-Token": secrets.token}

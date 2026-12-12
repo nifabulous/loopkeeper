@@ -12,6 +12,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   local branches, change assurance, review runs, finding detail, setup readiness
   and preview, plus the capability guide. These routes reuse the CLI's status,
   history, assurance and setup authorities and never invoke a model.
+- The dashboard setup screen can preview and apply the same initialization plan
+  as `loopkeeper init`. Apply requests are CSRF-protected, stale-plan checked,
+  and never commit or push.
 - The bundled localhost dashboard shell now includes workspace, branch, change,
   finding, setup and guide screens. It uses escaped text nodes, the existing
   per-launch token boundary and no build-time or runtime frontend dependencies.

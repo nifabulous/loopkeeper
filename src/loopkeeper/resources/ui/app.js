@@ -301,6 +301,28 @@
       steps.append(item);
     });
     planCard.append(steps);
+    const apply = element('button', 'button', 'Apply setup');
+    apply.type = 'button';
+    apply.addEventListener('click', async () => {
+      apply.disabled = true;
+      try {
+        const response = await request(`/api/v1/repos/${encodeURIComponent(routeState.repo)}/setup/apply`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({plan: data.plan, plan_digest: data.plan_digest})
+        });
+        if (!response.ok) {
+          let error = {};
+          try { error = await response.json(); } catch (_ignored) { error = {}; }
+          throw new Error(error.error || `Setup failed (${response.status})`);
+        }
+        await render();
+      } catch (error) {
+        planCard.append(notice(value(error && error.message, 'Setup failed'), 'error-box'));
+        apply.disabled = false;
+      }
+    });
+    planCard.append(element('div', 'heading-actions section-spacer', apply));
     columns.append(planCard);
     app.append(columns);
   };

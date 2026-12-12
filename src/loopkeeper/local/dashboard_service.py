@@ -357,7 +357,28 @@ def plan_digest(plan: SetupPlan) -> str:
 
 
 def setup_apply(repo_path: Path, env: Mapping[str, str], plan: SetupPlan, expected_digest: str) -> SetupPlan:
+    info = resolve_repo(repo_path)
     if plan_digest(plan) != expected_digest:
         raise ConfigError("setup plan is stale; request a new preview")
-    info = resolve_repo(repo_path)
-    return apply_init(info, env, plan)
+    hook_step = next((step for step in plan.steps if step.item == "hook"), None)
+    current = plan_init(info, env, hook=hook_step is None or hook_step.action != "skip")
+    if plan.root != current.root or plan.slug != current.slug or plan_digest(current) != expected_digest:
+        raise ConfigError("setup plan is stale; request a new preview")
+    return apply_init(info, env, current)
+
+
+def setup_apply_registered(
+    state: Path,
+    repo_id: str,
+    env: Mapping[str, str] | None,
+    plan: SetupPlan,
+    expected_digest: str,
+) -> dict[str, object]:
+    entry = _registered_entry(state, repo_id)
+    local_env = _env_for_state(state, env)
+    applied = setup_apply(Path(entry["path"]), local_env, plan, expected_digest)
+    hook_step = next((step for step in plan.steps if step.item == "hook"), None)
+    return {
+        "applied": applied.to_dict(),
+        **setup_view(state, repo_id, env=local_env, hook=hook_step is None or hook_step.action != "skip"),
+    }

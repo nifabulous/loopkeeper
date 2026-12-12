@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import json
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -12,9 +13,13 @@ from ..dashboard_service import (
     change_view,
     finding_view,
     run_view,
+    setup_apply_registered,
     setup_view,
     workspace_view,
 )
+from ..setup import SetupPlan, Step
+
+MAX_SETUP_BODY_BYTES = 64 * 1024
 
 _GUIDE = {
     "commands": [
@@ -56,6 +61,8 @@ def _config_error(exc: ConfigError) -> tuple[int, dict[str, str]]:
     message = str(exc)
     if message in {"run not found", "finding not found"} or "is not registered" in message:
         return _error(404, message)
+    if message == "setup plan is stale; request a new preview":
+        return _error(409, message)
     return _error(400, message)
 
 
@@ -88,4 +95,72 @@ def dispatch_get(
         return _error(400, str(exc))
 
 
-__all__ = ["dispatch_get"]
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ConfigError(f"request has duplicate field: {key}")
+        result[key] = value
+    return result
+
+
+def _json_body(raw: bytes) -> dict[str, object]:
+    if len(raw) > MAX_SETUP_BODY_BYTES:
+        raise ConfigError("setup request body is too large")
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+    except (UnicodeDecodeError, json.JSONDecodeError, ConfigError) as exc:
+        if isinstance(exc, ConfigError):
+            raise
+        raise ConfigError("setup request body is not valid JSON") from None
+    if not isinstance(value, dict):
+        raise ConfigError("setup request body must be a JSON object")
+    return value
+
+
+def _setup_plan(value: object) -> SetupPlan:
+    if not isinstance(value, dict) or set(value) != {"repo", "root", "steps"}:
+        raise ConfigError("setup plan is malformed; request a new preview")
+    repo = value["repo"]
+    root = value["root"]
+    steps = value["steps"]
+    if not isinstance(repo, str) or not isinstance(root, str) or not isinstance(steps, list) or len(steps) > 32:
+        raise ConfigError("setup plan is malformed; request a new preview")
+    parsed: list[Step] = []
+    for step in steps:
+        if not isinstance(step, dict) or set(step) != {"item", "action", "detail"}:
+            raise ConfigError("setup plan is malformed; request a new preview")
+        if not all(isinstance(step[key], str) for key in ("item", "action", "detail")):
+            raise ConfigError("setup plan is malformed; request a new preview")
+        parsed.append(Step(step["item"], step["action"], step["detail"]))
+    return SetupPlan(repo, root, tuple(parsed))
+
+
+def dispatch_post(
+    state: Path, path: str, body: bytes, *, env: Mapping[str, str] | None = None
+) -> tuple[int, object]:
+    """Dispatch state-changing setup routes after the HTTP layer has checked CSRF."""
+    parts = _parts(path)
+    if parts is None:
+        return _error(404, "not found")
+    try:
+        payload = _json_body(body)
+        if len(parts) == 4 and parts[0] == "repos" and parts[2] == "setup" and parts[3] == "preview":
+            if set(payload) not in (set(), {"hook"}) or ("hook" in payload and not isinstance(payload["hook"], bool)):
+                raise ConfigError("setup preview body must contain only a boolean hook field")
+            return 200, setup_view(state, parts[1], env=env, hook=payload.get("hook", True))
+        if len(parts) == 4 and parts[0] == "repos" and parts[2] == "setup" and parts[3] == "apply":
+            if set(payload) != {"plan", "plan_digest"} or not isinstance(payload["plan_digest"], str):
+                raise ConfigError("setup apply body must contain plan and plan_digest")
+            plan = _setup_plan(payload["plan"])
+            return 200, setup_apply_registered(state, parts[1], env, plan, payload["plan_digest"])
+        return _error(404, "not found")
+    except ConfigError as exc:
+        return _config_error(exc)
+    except (OSError, ValueError) as exc:
+        return _error(400, str(exc))
+
+
+__all__ = ["dispatch_get", "dispatch_post"]
