@@ -1,0 +1,31 @@
+"""The bundled dashboard shell exposes every read-only screen safely."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+
+ROOT = Path(__file__).parents[2] / "src" / "loopkeeper" / "resources" / "ui"
+
+
+def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
+    index = (ROOT / "index.html").read_text(encoding="utf-8")
+    app = (ROOT / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "app.css").read_text(encoding="utf-8")
+
+    assert '<main id="app"' in index
+    assert '<link rel="stylesheet" href="/app.css">' in index
+    for label in ("Workspace", "Guide"):
+        assert label in index
+    for route in (
+        "/api/v1/workspace",
+        "/api/v1/repos/",
+        "/api/v1/guide",
+    ):
+        assert route in app
+    assert "location.hash" in app
+    assert "textContent" in app
+    assert "innerHTML" not in app
+    assert "·" not in app
+    assert "unknown" not in app.lower()
+    assert "@media" in css
