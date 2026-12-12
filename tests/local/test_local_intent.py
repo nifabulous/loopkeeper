@@ -43,6 +43,35 @@ def test_change_intent_rejects_outside_symlink_and_oversized_files(repo, tmp_pat
         load_change_intent(repo, large)
 
 
+def test_change_intent_reads_only_one_byte_past_the_limit(repo, monkeypatch):
+    path = repo / "large-intent.md"
+    path.write_bytes(b"x" * 100_000)
+    original_open = Path.open
+    reads: list[int] = []
+
+    class TrackingReader:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.handle.__exit__(*args)
+
+        def read(self, size=-1):
+            reads.append(size)
+            return self.handle.read(size)
+
+    def bounded_open(self, *args, **kwargs):
+        return TrackingReader(original_open(self, *args, **kwargs))
+
+    monkeypatch.setattr(Path, "open", bounded_open)
+    with pytest.raises(ConfigError, match="8,192"):
+        load_change_intent(repo, path)
+    assert reads == [8_193]
+
+
 def test_change_intent_is_an_untrusted_low_priority_prompt_block(repo):
     resources = Path(__file__).parents[2] / "src" / "loopkeeper" / "resources"
     policy = load_policy(resources / "local" / "review-policy.md", resources, _TrustedReader(resources))
@@ -61,6 +90,8 @@ def test_intent_hash_changes_config_identity_without_storing_intent_text():
     with_intent = config_record("model-a", settings, intent_sha256="a" * 64)
     assert without["fingerprint"] != with_intent["fingerprint"]
     assert "intent text" not in str(with_intent)
+    with pytest.raises(ValueError, match="hex digest"):
+        config_record("model-a", settings, intent_sha256="z" * 64)
 
 
 def test_local_review_binds_intent_into_prompt_and_run_config(repo, model_env, fake_model, isolated_env, tmp_path, capsys):

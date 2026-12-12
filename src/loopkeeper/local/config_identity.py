@@ -148,7 +148,7 @@ def fingerprint(configuration: Mapping[str, object]) -> str:
 def config_record(model: str, settings: Settings, *, intent_sha256: str | None = None) -> dict[str, object]:
     """The config field of a run record, including optional advisory intent identity."""
     configuration = review_configuration(model, settings)
-    if intent_sha256 is not None and (not isinstance(intent_sha256, str) or len(intent_sha256) != 64):
+    if intent_sha256 is not None and (not isinstance(intent_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", intent_sha256)):
         raise ValueError("intent_sha256 must be a 64-character hex digest")
     if intent_sha256 is not None:
         configuration["intent_sha256"] = intent_sha256

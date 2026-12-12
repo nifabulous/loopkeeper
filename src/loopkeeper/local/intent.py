@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 from ..errors import ConfigError, SecurityError
 
 MAX_INTENT_BYTES = 8_192
+_HEX_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 @dataclass(frozen=True)
@@ -47,7 +49,8 @@ def load_change_intent(root: Path, explicit: Path | None) -> ChangeIntent | None
         raise ConfigError(f"change intent not found: {resolved}") from None
     if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
         raise SecurityError(f"change intent must be a regular file: {resolved}")
-    raw = resolved.read_bytes()
+    with resolved.open("rb") as handle:
+        raw = handle.read(MAX_INTENT_BYTES + 1)
     if len(raw) > MAX_INTENT_BYTES:
         raise ConfigError(f"change intent is larger than {MAX_INTENT_BYTES:,} bytes: {resolved}")
     try:
