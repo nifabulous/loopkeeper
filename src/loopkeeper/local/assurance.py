@@ -18,6 +18,8 @@ from .sessions import list_sessions
 from .setup import collect_status
 from .paths import check_regular_file
 
+MAX_ASSURANCE_REVIEW_BYTES = 1_000_000
+
 
 @dataclass(frozen=True)
 class AssuranceSummary:
@@ -81,13 +83,26 @@ def _finding_dict(finding) -> dict[str, object]:
     return value
 
 
-def _run_findings(run_dir: Path) -> tuple[Mapping[str, object], ...]:
+def _run_findings(run_dir: Path) -> tuple[tuple[Mapping[str, object], ...], Mapping[str, str]]:
     review_path = run_dir / "review.md"
-    check_regular_file(review_path, "review output")
-    validation = parse_trailer(review_path.read_text(encoding="utf-8"))
+    if not review_path.exists() and not review_path.is_symlink():
+        return (), {"status": "missing", "reason": "review output is missing"}
+    try:
+        check_regular_file(review_path, "review output")
+        with review_path.open("rb") as handle:
+            raw = handle.read(MAX_ASSURANCE_REVIEW_BYTES + 1)
+    except (ConfigError, OSError) as exc:
+        return (), {"status": "unavailable", "reason": str(exc)[:512]}
+    if len(raw) > MAX_ASSURANCE_REVIEW_BYTES:
+        return (), {"status": "unavailable", "reason": "review output exceeds the assurance read limit"}
+    try:
+        review = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return (), {"status": "unavailable", "reason": "review output is not UTF-8"}
+    validation = parse_trailer(review)
     if not validation.valid or validation.trailer is None:
-        return ()
-    return tuple(_finding_dict(item) for item in validation.trailer.findings)
+        return (), {"status": "invalid", "reason": validation.diagnostic or "review has no valid trailer"}
+    return tuple(_finding_dict(item) for item in validation.trailer.findings), {"status": "complete", "reason": ""}
 
 
 def _freshness(record: Mapping[str, object], head_sha: str, env: Mapping[str, str], root: Path) -> str:
@@ -153,7 +168,10 @@ def build_assurance_summary(root: Path, state: Path, *, branch: str | None = Non
         except ConfigError:
             arbiter = None
 
-    findings = _run_findings(run_dir) if run_dir is not None else ()
+    if run_dir is not None:
+        findings, review_artifact = _run_findings(run_dir)
+    else:
+        findings, review_artifact = (), {"status": "missing", "reason": "no review run"}
     dispositions = tuple(item.to_dict() for item in load_dispositions(state, info.repo_id))
     config = record.get("config") if isinstance(record, Mapping) else None
     intent = {}
@@ -173,6 +191,7 @@ def build_assurance_summary(root: Path, state: Path, *, branch: str | None = Non
         "changed_files": len(record.get("changed_files", [])) if isinstance(record, Mapping) and isinstance(record.get("changed_files"), list) else 0,
         "diff_truncated": record.get("diff_truncated") is True if record else False,
         "prompt_complete": record.get("diff_truncated") is not True if record else False,
+        "review_artifact": review_artifact,
     }
     gate = {
         "status": record.get("status") if record else "missing",

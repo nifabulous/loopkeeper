@@ -9,6 +9,7 @@ import subprocess
 from loopkeeper.cli import main
 from loopkeeper.local.assurance import build_assurance_summary
 from loopkeeper.local.registry import resolve_repo
+from loopkeeper.local.runs import create_run_dir
 from loopkeeper.local.sessions import start_session
 
 
@@ -48,3 +49,26 @@ def test_assurance_cli_returns_json(repo, isolated_env, tmp_path, capsys):
     data = json.loads(capsys.readouterr().out)
     assert data["repo"] == "local/repo"
     assert {"freshness", "coverage", "findings", "arbiter", "gate", "next_action"} <= set(data)
+
+
+def test_assurance_missing_review_artifact_is_reported_not_raised(repo, isolated_env, tmp_path):
+    from loopkeeper.local.assurance import _run_findings
+
+    state = _state(tmp_path)
+    info = resolve_repo(repo)
+    _run_id, run_dir = create_run_dir(state, info.repo_id)
+    findings, artifact = _run_findings(run_dir)
+    assert findings == ()
+    assert artifact["status"] == "missing"
+
+
+def test_assurance_oversized_review_artifact_is_bounded(repo, isolated_env, tmp_path):
+    from loopkeeper.local.assurance import MAX_ASSURANCE_REVIEW_BYTES, _run_findings
+
+    state = _state(tmp_path)
+    info = resolve_repo(repo)
+    _run_id, run_dir = create_run_dir(state, info.repo_id)
+    (run_dir / "review.md").write_bytes(b"x" * (MAX_ASSURANCE_REVIEW_BYTES + 1))
+    findings, artifact = _run_findings(run_dir)
+    assert findings == ()
+    assert artifact["status"] == "unavailable"
