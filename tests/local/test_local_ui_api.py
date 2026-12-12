@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from urllib.parse import quote
 
 from loopkeeper.cli import main
@@ -91,16 +92,40 @@ def test_dashboard_enumeration_limits_are_explicit_and_observable(repo, isolated
     state = tmp_path / "state"
     info = _registered(repo, state)
 
-    monkeypatch.setattr(dashboard_service, "MAX_WORKSPACE_REPOS", 0)
+    monkeypatch.setattr(dashboard_service, "MAX_WORKSPACE_REPOS", 1)
+    monkeypatch.setattr(
+        dashboard_service,
+        "load_registry_page",
+        lambda _state, _limit: (
+            {info.repo_id: {"path": str(repo), "slug": info.slug, "added_at": "now"}},
+            True,
+        ),
+    )
     status, workspace = dispatch_get(state, "/api/v1/workspace")
     assert status == 200
-    assert workspace["repos"] == []
+    assert len(workspace["repos"]) == 1
     assert workspace["truncated"] is True
 
     monkeypatch.setattr(dashboard_service, "MAX_BRANCH_LIST_BYTES", 1)
     status, body = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/branches")
     assert status == 400
     assert "branch listing exceeds the dashboard limit" in body["error"]
+
+
+def test_registry_page_reads_only_a_bounded_prefix(tmp_path):
+    from loopkeeper.local.registry import load_registry_page
+
+    state = tmp_path / "state"
+    state.mkdir()
+    entries = {
+        f"{index:016x}": {"path": f"/repo/{index}", "slug": f"local/{index}", "added_at": "now"}
+        for index in range(5)
+    }
+    (state / "registry.json").write_text(json.dumps({"schema": 1, "repos": entries}), encoding="utf-8")
+
+    page, truncated = load_registry_page(state, 2)
+    assert list(page) == ["0000000000000000", "0000000000000001"]
+    assert truncated is True
 
 
 def test_branch_and_finding_routes_surface_a_completed_local_review(

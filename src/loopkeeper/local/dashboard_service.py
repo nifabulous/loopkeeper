@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import heapq
 import json
 import os
 import re
@@ -15,7 +14,7 @@ from ..errors import ConfigError
 from .assurance import build_assurance_summary
 from .git import run_git_capped
 from .history import build_local_history
-from .registry import load_registry, resolve_repo
+from .registry import load_registry, load_registry_page, resolve_repo
 from .review import check_branch_label
 from .runs import RUN_ID_RE, read_run_record, runs_root
 from .setup import SetupPlan, apply_init, collect_status, plan_init
@@ -134,11 +133,9 @@ def _repo_view(
 
 
 def workspace_view(state: Path, *, env: Mapping[str, str] | None = None) -> WorkspaceView:
-    repos = load_registry(state)
-    ordered = heapq.nsmallest(MAX_WORKSPACE_REPOS + 1, repos.items(), key=lambda item: item[1]["slug"])
-    truncated = len(ordered) > MAX_WORKSPACE_REPOS
+    repos, truncated = load_registry_page(state, MAX_WORKSPACE_REPOS)
     views: list[RepoView] = []
-    for repo_id, entry in ordered[:MAX_WORKSPACE_REPOS]:
+    for repo_id, entry in sorted(repos.items(), key=lambda item: item[1]["slug"]):
         views.append(_repo_view(state, repo_id, entry, env=env))
     return WorkspaceView(tuple(views), truncated=truncated)
 
