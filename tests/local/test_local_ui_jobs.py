@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from loopkeeper.local.ui.jobs import JobRunner, create_job, prune_jobs, read_job
+from loopkeeper.local.ui.jobs import MAX_JOB_RESULT_BYTES, JobRunner, create_job, prune_jobs, read_job
 
 
 def _successful_job():
@@ -19,6 +19,10 @@ def _failed_job():
 
 def _slow_job():
     time.sleep(1)
+
+
+def _large_job():
+    return {"text": "x" * (MAX_JOB_RESULT_BYTES - 1024)}
 
 
 def test_job_runner_persists_successful_result(repo, isolated_env, tmp_path):
@@ -111,3 +115,23 @@ def test_prune_jobs_removes_only_old_terminal_records(repo, isolated_env, tmp_pa
     assert prune_jobs(state, older_than_seconds=0) == 1
     with pytest.raises(Exception, match="not found"):
         read_job(state, record["job_id"])
+
+
+def test_job_runner_drains_a_large_successful_result(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    runner = JobRunner(state, max_workers=1, job_deadline_seconds=2)
+    try:
+        submitted = runner.submit("0123456789abcdef", "arbitrate", {}, _large_job)
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            record = read_job(state, submitted["job_id"])
+            if record["status"] == "succeeded":
+                assert len(record["result"]["text"]) == MAX_JOB_RESULT_BYTES - 1024
+                break
+            if record["status"] == "failed":
+                pytest.fail(record["error"])
+            time.sleep(0.01)
+        else:
+            pytest.fail("large-result job did not complete")
+    finally:
+        runner.shutdown(wait=True)

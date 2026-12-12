@@ -259,14 +259,25 @@ def _run_with_deadline(handler: Callable[[], Mapping[str, object]], deadline: fl
     process = context.Process(target=_process_handler, args=(handler, child), daemon=True)
     process.start()
     child.close()
+    message_box: list[tuple[str, object]] = []
+
+    def drain_result() -> None:
+        try:
+            message_box.append(parent.recv())
+        except (EOFError, OSError):
+            return
+
+    reader = threading.Thread(target=drain_result, name="loopkeeper-job-result", daemon=True)
+    reader.start()
     process.join(deadline)
     try:
         if process.is_alive():
             process.terminate()
             process.join(1)
             raise TimeoutError(f"job exceeded {deadline:g}s deadline")
-        if parent.poll():
-            status, payload = parent.recv()
+        reader.join(1)
+        if message_box:
+            status, payload = message_box[0]
             if status == "ok":
                 return _check_payload(payload, "result", MAX_JOB_RESULT_BYTES)
             raise RuntimeError(str(payload))
