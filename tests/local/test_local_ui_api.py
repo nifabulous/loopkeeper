@@ -131,6 +131,10 @@ def test_branch_and_finding_routes_surface_a_completed_local_review(
     assert status == 200
     assert run["run_id"] == run_id
 
+    status, finding = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/findings/feature/v2-print")
+    assert status == 200
+    assert finding["finding"]["id"] == "v2-print"
+
     from loopkeeper.local import dashboard_service
 
     monkeypatch.setattr(dashboard_service, "MAX_CHANGE_RUNS", 0)
@@ -139,11 +143,50 @@ def test_branch_and_finding_routes_surface_a_completed_local_review(
     assert limited_change["runs"] == []
     assert limited_change["runs_truncated"] is True
 
-    status, finding = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/findings/feature/v2-print")
-    assert status == 200
-    assert finding["finding"]["id"] == "v2-print"
-
     assert remove_repo(state, info.repo_id, purge=False).unregistered is True
     status, body = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/runs/{run_id}")
     assert status == 404
     assert body["error"] == f"repository {info.repo_id} is not registered"
+
+
+def test_run_directory_scan_stops_after_limit_sentinel(repo, isolated_env, tmp_path, monkeypatch):
+    from loopkeeper.local import dashboard_service
+
+    info = resolve_repo(repo)
+    state = tmp_path / "state"
+    runs_root = state / "repos" / info.repo_id / "runs"
+    runs_root.mkdir(parents=True)
+    for index in range(5):
+        (runs_root / f"20261212T000000{index:06d}Z-{index + 1:08x}").mkdir()
+
+    real_scandir = dashboard_service.os.scandir
+    seen = 0
+    limit = 2
+
+    def guarded_scandir(path):
+        iterator = real_scandir(path)
+
+        class GuardedIterator:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                iterator.close()
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                nonlocal seen
+                item = next(iterator)
+                seen += 1
+                assert seen <= limit + 1
+                return item
+
+        return GuardedIterator()
+
+    monkeypatch.setattr(dashboard_service.os, "scandir", guarded_scandir)
+    candidates, truncated = dashboard_service._run_directories(state, info.repo_id, limit)
+    assert len(candidates) == limit + 1
+    assert truncated is True
+    assert seen == limit + 1

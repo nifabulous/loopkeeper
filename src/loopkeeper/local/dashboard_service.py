@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import os
 import re
@@ -16,7 +17,7 @@ from .git import run_git_capped
 from .history import build_local_history
 from .registry import load_registry, resolve_repo
 from .review import check_branch_label
-from .runs import RUN_ID_RE, list_run_entries
+from .runs import RUN_ID_RE, read_run_record, runs_root
 from .setup import SetupPlan, apply_init, collect_status, plan_init
 from .paths import reject_inside_work_tree, state_dir
 
@@ -134,7 +135,7 @@ def _repo_view(
 
 def workspace_view(state: Path, *, env: Mapping[str, str] | None = None) -> WorkspaceView:
     repos = load_registry(state)
-    ordered = sorted(repos.items(), key=lambda item: item[1]["slug"])
+    ordered = heapq.nsmallest(MAX_WORKSPACE_REPOS + 1, repos.items(), key=lambda item: item[1]["slug"])
     truncated = len(ordered) > MAX_WORKSPACE_REPOS
     views: list[RepoView] = []
     for repo_id, entry in ordered[:MAX_WORKSPACE_REPOS]:
@@ -160,8 +161,21 @@ def change_view(
     repo = _repo_view(state, repo_id, entry, env=local_env)
     root = Path(entry["path"])
     check_branch_label(root, branch)
-    assurance = build_assurance_summary(root, state, branch=branch, env=local_env).to_dict()
-    all_runs = [record for _path, record in list_run_entries(state, repo_id) if record.get("branch") == branch]
+    entries, history_truncated = _bounded_run_entries(state, repo_id, MAX_CHANGE_RUNS)
+    all_runs = [record for _path, record in entries if record.get("branch") == branch]
+    if history_truncated:
+        assurance = {
+            "status": "unavailable",
+            "reason": f"review history exceeds the dashboard limit of {MAX_CHANGE_RUNS} runs",
+        }
+    else:
+        assurance = build_assurance_summary(
+            root,
+            state,
+            branch=branch,
+            env=local_env,
+            entries=entries,
+        ).to_dict()
     runs: list[dict[str, object]] = []
     run_bytes = 0
     runs_truncated = False
@@ -175,7 +189,7 @@ def change_view(
             break
         runs.append(record)
         run_bytes += encoded_size
-    if len(runs) < len(all_runs):
+    if len(runs) < len(all_runs) or history_truncated:
         runs_truncated = True
     return ChangeView(
         repo=repo,
@@ -198,13 +212,44 @@ def _local_branches(root: Path) -> dict[str, str]:
     output = raw.decode("utf-8", errors="replace")
     branches: dict[str, str] = {}
     for line in (output or "").splitlines():
+        if len(branches) >= MAX_BRANCHES:
+            raise ConfigError(f"branch listing exceeds the dashboard limit of {MAX_BRANCHES} branches")
         match = _BRANCH_RECORD_RE.fullmatch(line)
         if match is None:
             raise ConfigError("git returned an invalid local branch listing")
         branches[match.group("branch")] = match.group("head")
-    if len(branches) > MAX_BRANCHES:
-        raise ConfigError(f"branch listing exceeds the dashboard limit of {MAX_BRANCHES} branches")
     return branches
+
+
+def _run_directories(state: Path, repo_id: str, limit: int) -> tuple[list[Path], bool]:
+    root = runs_root(state, repo_id)
+    if not root.is_dir() or root.is_symlink():
+        return [], False
+    candidates: list[Path] = []
+    with os.scandir(root) as iterator:
+        while len(candidates) < limit + 1:
+            try:
+                item = next(iterator)
+            except StopIteration:
+                break
+            if item.is_symlink() or not item.is_dir(follow_symlinks=False) or RUN_ID_RE.fullmatch(item.name) is None:
+                continue
+            candidates.append(Path(item.path))
+    return candidates, len(candidates) > limit
+
+
+def _bounded_run_entries(
+    state: Path, repo_id: str, limit: int
+) -> tuple[list[tuple[Path, dict[str, object]]], bool]:
+    candidates, truncated = _run_directories(state, repo_id, limit)
+    candidates.sort(key=lambda path: path.name)
+    entries: list[tuple[Path, dict[str, object]]] = []
+    for run_dir in candidates[:limit]:
+        record_path = run_dir / "run.json"
+        if not record_path.exists() and not record_path.is_symlink():
+            continue
+        entries.append((run_dir, read_run_record(record_path)))
+    return entries, truncated
 
 
 def branch_views(state: Path, repo_id: str, *, env: Mapping[str, str] | None = None) -> tuple[BranchView, ...]:
@@ -212,13 +257,29 @@ def branch_views(state: Path, repo_id: str, *, env: Mapping[str, str] | None = N
     entry = _registered_entry(state, repo_id)
     root = Path(entry["path"])
     local_env = _env_for_state(state, env)
-    entries = list_run_entries(state, repo_id)
     branches = _local_branches(root)
+    entries, history_truncated = _bounded_run_entries(state, repo_id, MAX_CHANGE_RUNS)
+    if history_truncated:
+        raise ConfigError(f"branch views unavailable: review history exceeds the dashboard limit of {MAX_CHANGE_RUNS} runs")
 
     views: list[BranchView] = []
     for branch, head_sha in sorted(branches.items()):
-        assurance = build_assurance_summary(root, state, branch=branch, env=local_env).to_dict()
-        local = build_local_history(root, state, repo_id, entry["slug"], branch=branch, selected_head=head_sha)
+        assurance = build_assurance_summary(
+            root,
+            state,
+            branch=branch,
+            env=local_env,
+            entries=entries,
+        ).to_dict()
+        local = build_local_history(
+            root,
+            state,
+            repo_id,
+            entry["slug"],
+            branch=branch,
+            selected_head=head_sha,
+            entries=entries,
+        )
         runs = sum(1 for _path, record in entries if record.get("mode") == "committed" and record.get("branch") == branch)
         views.append(
             BranchView(
@@ -255,12 +316,14 @@ def run_view(state: Path, repo_id: str, run_id: str) -> dict[str, object]:
     if RUN_ID_RE.fullmatch(run_id) is None:
         raise ConfigError("run not found")
     _registered_entry(state, repo_id)
-    for _path, record in list_run_entries(state, repo_id):
-        if record.get("run_id") == run_id:
-            if record.get("repo_id") != repo_id:
-                raise ConfigError("run record belongs to another repository")
-            return record
-    raise ConfigError("run not found")
+    run_dir = runs_root(state, repo_id) / run_id
+    record_path = run_dir / "run.json"
+    if run_dir.is_symlink() or not run_dir.is_dir() or not record_path.exists():
+        raise ConfigError("run not found")
+    record = read_run_record(record_path)
+    if record.get("run_id") != run_id or record.get("repo_id") != repo_id:
+        raise ConfigError("run record belongs to another repository")
+    return record
 
 
 def finding_view(
