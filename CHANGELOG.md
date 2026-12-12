@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
 ### Added
 
 - Read-only localhost dashboard services and API routes: registered repositories,
@@ -416,7 +418,8 @@ pre-release behaviour.
   selection is part of the trust-boundary contract rather than an incidental
   formatting choice.
 
-[Unreleased]: https://github.com/nifabulous/loopkeeper/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/nifabulous/loopkeeper/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/nifabulous/loopkeeper/releases/tag/v0.3.0
 [0.2.0]: https://github.com/nifabulous/loopkeeper/releases/tag/v0.2.0
 [0.1.1]: https://github.com/nifabulous/loopkeeper/releases/tag/v0.1.1
 [0.1.0]: https://github.com/nifabulous/loopkeeper/releases/tag/v0.1.0

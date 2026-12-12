@@ -26,9 +26,17 @@ reference consumer, alongside issue triage and headless agent execution.
 
 ```bash
 python3.12 -m pip install -e '.[dev]'
-python -m loopkeeper --version   # -> loopkeeper 0.2.0
+python -m loopkeeper --version   # -> loopkeeper 0.3.0
 loopkeeper --version
 python -m pytest -q
+```
+
+For the local dashboard, initialize the repository and start the loopback-only
+UI:
+
+```bash
+loopkeeper init
+loopkeeper ui
 ```
 
 GitHub consumers should start with the posting template in
@@ -61,7 +69,7 @@ workflow-name/file resolution tests.
 
 ## Version
 
-Package version is `0.2.0` (see `src/loopkeeper/__init__.py`).
+Package version is `0.3.0` (see `src/loopkeeper/__init__.py`).
 
 ## Security
 
