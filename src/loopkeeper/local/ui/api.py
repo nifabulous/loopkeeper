@@ -29,6 +29,50 @@ _GUIDE = {
         {"name": "status", "summary": "Check trusted policy, hook, credentials and push protection."},
         {"name": "init", "summary": "Create starter files, install the hook and register the repository."},
     ],
+    "capabilities": [
+        {
+            "name": "triage",
+            "status": "planned",
+            "summary": "Bounded issue triage from the dashboard.",
+            "reason": "The dashboard action job is not wired yet.",
+        },
+        {
+            "name": "arbitrate",
+            "status": "planned",
+            "summary": "Run the deterministic arbiter on a selected history.",
+            "reason": "The dashboard action job is not wired yet.",
+        },
+        {
+            "name": "domain-researcher",
+            "status": "planned",
+            "summary": "Research external facts with cited sources.",
+            "reason": "The dashboard action job is not wired yet.",
+        },
+        {
+            "name": "feasibility-researcher",
+            "status": "planned",
+            "summary": "Test whether a persistent finding can be satisfied in its layer.",
+            "reason": "The dashboard action job is not wired yet.",
+        },
+        {
+            "name": "impact-researcher",
+            "status": "planned",
+            "summary": "Trace callers and determine whether a risk is reachable.",
+            "reason": "The dashboard action job is not wired yet.",
+        },
+        {
+            "name": "precedent-researcher",
+            "status": "planned",
+            "summary": "Compare a design fork with established implementations.",
+            "reason": "The dashboard action job is not wired yet.",
+        },
+        {
+            "name": "verifying-executor",
+            "status": "unavailable",
+            "summary": "Statically inspect operator instructions without executing them.",
+            "reason": "Execution stays disabled until a verified disposable sandbox attestation exists.",
+        },
+    ],
     "safety": [
         "Credentials stay outside the reviewed work tree and never enter review records.",
         "Model output is untrusted data and is never executed automatically.",

@@ -15,6 +15,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The dashboard setup screen can preview and apply the same initialization plan
   as `loopkeeper init`. Apply requests are CSRF-protected, stale-plan checked,
   serialized with the repository setup lock, and never commit or push.
+- The dashboard guide now exposes the planned triage, arbiter and researcher
+  capabilities, and clearly marks `verifying-executor` unavailable until a
+  disposable sandbox attestation exists. It does not launch model jobs yet.
 - The bundled localhost dashboard shell now includes workspace, branch, change,
   finding, setup and guide screens. It uses escaped text nodes, the existing
   per-launch token boundary and no build-time or runtime frontend dependencies.
