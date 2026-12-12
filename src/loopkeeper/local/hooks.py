@@ -28,12 +28,12 @@ from .git import hook_git_env, locate_hook_repo, run_git
 from .paths import reject_inside_work_tree, state_dir
 from .registry import resolve_repo
 from .runs import list_runs
+from .base import ExpectedBase, base_candidates, configured_remote, expected_base, resolve_commit as _resolve_commit
 from .workspace import MAX_DIFF_BYTES_LIMIT, POLICY_REL
 
 MANAGED_MARKER = "# loopkeeper-managed-pre-push"
 SHIM_RESOURCE = "local/pre-push.sh"
 MAIN_REF = "refs/heads/main"
-BASE_BRANCHES = ("main", "master")
 MAX_EXISTING_HOOK_BYTES = 1_000_000
 MAX_PUSH_INPUT_BYTES = 1_000_000
 
@@ -255,12 +255,6 @@ class PushRef:
         return bool(_ZERO_ID_RE.match(self.local_sha))
 
 
-@dataclass(frozen=True)
-class ExpectedBase:
-    ref: str
-    merge_base: str
-
-
 def parse_push_lines(text: str) -> list[PushRef]:
     """Parse git's pre-push stdin: one ``<local_ref> <local_sha> <remote_ref> <remote_sha>`` per line.
 
@@ -298,21 +292,6 @@ def read_push_input(stream: BinaryIO) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _resolve_commit(root: Path, rev: str, env: Mapping[str, str] | None = None) -> str | None:
-    sha = run_git(root, ["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], allow_failure=True, env=env)
-    return sha.strip() if sha and sha.strip() else None
-
-
-def _configured_remote(root: Path, name: str | None, env: Mapping[str, str] | None = None) -> str | None:
-    """*name* if it is a configured remote whose tracking refs have a valid name."""
-    if not name or name.startswith("-"):
-        return None
-    if not run_git(root, ["config", "--get", f"remote.{name}.url"], allow_failure=True, env=env):
-        return None
-    valid = run_git(root, ["check-ref-format", f"refs/remotes/{name}/main"], allow_failure=True, env=env)
-    return name if valid is not None else None
-
-
 def exempt_remote(root: Path, remote: str | None, env: Mapping[str, str] | None = None) -> str | None:
     """The remote whose tracking refs may exempt a commit from review (spec 7.6a).
 
@@ -321,59 +300,8 @@ def exempt_remote(root: Path, remote: str | None, env: Mapping[str, str] | None 
     tells the gate what that URL already holds.
     """
     if remote is None:
-        return _configured_remote(root, "origin", env)
-    return _configured_remote(root, remote, env)
-
-
-def base_candidates(root: Path, remote: str | None, env: Mapping[str, str] | None = None) -> tuple[str, ...]:
-    """Full ref names that may serve as the base (spec 7.6).
-
-    Remote-tracking ``main`` and ``master`` of the remote being pushed to, plus
-    ``upstream`` (the canonical project) when pushing elsewhere, then local
-    ``refs/heads/main`` and ``refs/heads/master``. Another remote's state is never
-    borrowed: a fork's ``origin/main`` must not count as base for a push to
-    ``upstream``. A push to a URL or an unconfigured name has no candidates at
-    all, since nothing tells the gate what that target holds. With no remote named
-    (the gate run directly), ``origin`` stands in for it. Full names cannot be
-    shadowed by a local branch or tag called ``origin/main``.
-    """
-    pushed = _configured_remote(root, "origin" if remote is None else remote, env)
-    if remote is not None and pushed is None:
-        return ()
-    remotes = [pushed] if pushed else []
-    upstream = _configured_remote(root, "upstream", env)
-    if upstream and upstream not in remotes:
-        remotes.append(upstream)
-    names = [f"refs/remotes/{name}/{branch}" for name in remotes for branch in BASE_BRANCHES]
-    names += [f"refs/heads/{branch}" for branch in BASE_BRANCHES]
-    return tuple(names)
-
-
-def expected_base(root: Path, sha: str, candidates: Sequence[str]) -> ExpectedBase | None:
-    """The base that leaves the fewest commits to review (spec 7.6).
-
-    Remote-tracking candidates are compared first, so a fork's stale ``main`` or
-    an old ``master`` loses to an up-to-date ``upstream/main``. Local branches are
-    used, in order, only when no remote-tracking candidate gives a merge base;
-    they would otherwise let commits made on a local ``main`` count as base.
-    """
-    best: tuple[int, int, ExpectedBase] | None = None
-    for index, candidate in enumerate(candidates):
-        is_local = not candidate.startswith("refs/remotes/")
-        if is_local and best is not None:
-            break
-        candidate_sha = _resolve_commit(root, candidate)
-        if candidate_sha is None:
-            continue
-        merge_base = (run_git(root, ["merge-base", candidate_sha, sha], allow_failure=True) or "").strip()
-        if not merge_base or merge_base == sha:
-            continue
-        if is_local:
-            return ExpectedBase(ref=candidate, merge_base=merge_base)
-        count = int((run_git(root, ["rev-list", "--count", f"{merge_base}..{sha}"]) or "0").strip() or 0)
-        if best is None or count < best[0]:
-            best = (count, index, ExpectedBase(ref=candidate, merge_base=merge_base))
-    return best[2] if best else None
+        return configured_remote(root, "origin", env)
+    return configured_remote(root, remote, env)
 
 
 def already_on_remote(root: Path, sha: str, remote: str | None) -> str | None:

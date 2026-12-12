@@ -23,6 +23,7 @@ from pathlib import Path
 from ..attestation import sign_caller_attestation
 from ..errors import ConfigError, TrustError
 from ..prompt import PreviousFinding
+from .base import base_candidates, resolve_commit, select_base
 from .git import run_git, run_git_bytes, run_git_capped, stream_git
 from .paths import ensure_private_dir
 
@@ -45,7 +46,6 @@ TRUNCATION_NOTICE = "\n\n[truncated local diff at byte cap]\n"
 # cannot shadow them, a stale local ``main`` does not pull other people's merged work
 # into the review, and the pre-push hook spells its bases the same way, so a hand
 # review can satisfy the hook's cache.
-BASE_CANDIDATES = ("refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master")
 # Diff options that stop repository attributes and user config from changing what
 # the model sees: a committed ``.gitattributes`` with ``-diff`` or a textconv
 # driver, or ``diff.external``, would otherwise replace the patch.
@@ -112,12 +112,20 @@ def check_revision(value: str, label: str) -> str:
     return value
 
 
-def resolve_base(root: Path, requested: str | None) -> BaseRef:
-    """``--base`` if given, else the first of ``BASE_CANDIDATES`` that resolves (remote-tracking first).
+def resolve_base(
+    root: Path,
+    requested: str | None,
+    head_ref: str = "HEAD",
+    remote: str | None = None,
+    *,
+    allow_same_head: bool = True,
+) -> BaseRef:
+    """``--base`` if given, else the shared closest-base resolver's selection.
 
     Refs relative to HEAD are refused: the trusted revision is the merge base, so a
     HEAD-relative base would let the author's own commits supply the review policy.
     """
+    check_revision(head_ref, "--head")
     if requested is not None:
         check_revision(requested, "--base")
     if requested and _HEAD_RELATIVE_RE.match(requested):
@@ -125,17 +133,31 @@ def resolve_base(root: Path, requested: str | None) -> BaseRef:
             f'base ref "{requested}" is relative to HEAD; the trusted review policy would come from your own '
             "commits. Pass the branch you merge into, such as --base main"
         )
-    candidates = (requested,) if requested else BASE_CANDIDATES
-    for candidate in candidates:
-        sha = run_git(root, ["rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"], allow_failure=True)
-        if sha and sha.strip():
-            return BaseRef(ref=candidate, sha=sha.strip())
-    if requested:
-        raise ConfigError(f'base ref "{requested}" not found')
-    raise ConfigError(
-        f"could not resolve a base revision (tried {', '.join(BASE_CANDIDATES)}); "
-        "pass --base with the branch you merge into"
-    )
+    if requested is not None:
+        candidate_sha = resolve_commit(root, requested)
+        if candidate_sha is None:
+            raise ConfigError(f'base ref "{requested}" not found')
+        return BaseRef(ref=requested, sha=candidate_sha)
+    head_sha = resolve_commit(root, head_ref)
+    if head_sha is None:
+        raise ConfigError(f'head revision "{head_ref}" not found')
+    try:
+        selected = select_base(root, head_sha, remote=remote, allow_same_head=allow_same_head)
+    except ConfigError:
+        # Preserve the old diagnostic from collect_diff for an unrelated head:
+        # a resolved candidate is still useful context even when no merge base exists.
+        for candidate in base_candidates(root, remote):
+            candidate_sha = resolve_commit(root, candidate)
+            if candidate_sha is not None:
+                merge_base = (run_git(root, ["merge-base", candidate_sha, head_sha], allow_failure=True) or "").strip()
+                if not allow_same_head and merge_base == head_sha:
+                    continue
+                return BaseRef(ref=candidate, sha=candidate_sha)
+        raise
+    candidate_sha = resolve_commit(root, selected.ref)
+    if candidate_sha is None:
+        raise ConfigError(f'base ref "{selected.ref}" not found')
+    return BaseRef(ref=selected.ref, sha=candidate_sha)
 
 
 def slice_utf8(text: str, max_bytes: int) -> str:

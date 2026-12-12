@@ -244,6 +244,8 @@ def test_a_custom_hook_that_chains_to_loopkeeper_counts(repo, capsys, body):
         "# exec loopkeeper hooks pre-push\nexit 0",
         "# if ! loopkeeper hooks pre-push; then exit 1; fi\nexit 0",
         'echo "loopkeeper hooks pre-push is disabled"\nexit 0',
+        'echo "x; loopkeeper hooks pre-push"\nexit 0',
+        "echo 'then loopkeeper hooks pre-push'\nexit 0",
         "printf 'loopkeeper hooks pre-push'\nexit 0",
         'echo "uvx loopkeeper hooks pre-push"\nexit 0',
         'echo "$LOOPKEEPER_BIN" hooks pre-push\nexit 0',

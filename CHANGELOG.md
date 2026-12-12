@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
 ### Added
 
 - `loopkeeper local-review`: review local changes without CI. Signs a
@@ -14,6 +16,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `.env`), and records each run under the local state directory. `--fail-on-p1`
   and `--fail-on-p2` exit 5 when the gate fails.
 - `loopkeeper repos list|add|remove` for the repositories local review knows.
+- `loopkeeper findings mark|list` for human-only annotations on completed local
+  review findings. Dispositions are stored separately and never change prompt
+  memory, history, arbitration, cache reuse, or the pre-push gate.
+- `loopkeeper repos remove REPO_ID --purge --yes` for an explicit,
+  repository-scoped deletion of local review state. The ordinary remove command
+  continues to unregister the repository while retaining its run records.
 - `loopkeeper hooks install` installs a managed `pre-push` shim into the
   repository's active hooks directory. It respects `core.hooksPath`, preserves
   a custom hook unless `--force`, and never follows or replaces a symlinked one.
@@ -180,9 +188,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `refs/remotes/origin/master`, `refs/heads/main` and `refs/heads/master`, so a
   stale local `main` no longer pulls merged work into the review, a ref named
   `origin/main` cannot shadow the base, and the pre-push hook can reuse a hand
-  review. In a fork with an `upstream` remote the hook may choose
-  `upstream/main` where a hand review uses `origin/main`; pass `--base` to
-  match it.
+  review. Manual reviews and the hook now share the remote-aware closest-base
+  resolver, including fork `upstream` tracking branches. Pass
+  `local-review --remote NAME` when the push target is not `origin`.
+- Repository purge now takes the per-repository review lock before renaming
+  state, so it cannot delete a review that is still writing its run record.
+- Hook setup detection now tokenizes shell commands before looking for the
+  Loopkeeper invocation, so separators or `then` inside quoted strings do not
+  count as a working pre-push gate.
 
 ## [0.1.1] - 2026-09-01
 
@@ -374,6 +387,7 @@ pre-release behaviour.
   selection is part of the trust-boundary contract rather than an incidental
   formatting choice.
 
-[Unreleased]: https://github.com/nifabulous/loopkeeper/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/nifabulous/loopkeeper/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/nifabulous/loopkeeper/releases/tag/v0.2.0
 [0.1.1]: https://github.com/nifabulous/loopkeeper/releases/tag/v0.1.1
 [0.1.0]: https://github.com/nifabulous/loopkeeper/releases/tag/v0.1.0
