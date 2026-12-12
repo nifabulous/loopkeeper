@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .jobs import JobRunner
 from .security import LaunchSecrets, expected_host, expected_origin, new_launch_secrets
 
 MAX_BODY_BYTES = 2_000_000
@@ -43,6 +44,11 @@ class _DashboardServer(ThreadingHTTPServer):
         super().__init__(address, handler)
         self.state = state
         self.launch = launch
+        self.jobs = JobRunner(state)
+
+    def server_close(self):
+        self.jobs.shutdown(wait=True)
+        super().server_close()
 
     def get_request(self):
         request, client_address = super().get_request()
@@ -174,7 +180,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         from .api import dispatch_post
 
-        status, response = dispatch_post(self.server.state, self.path, body)
+        status, response = dispatch_post(self.server.state, self.path, body, job_runner=self.server.jobs)
         self._json(status, response)
 
 

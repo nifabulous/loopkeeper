@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import partial
 import json
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -18,6 +19,7 @@ from ..dashboard_service import (
     setup_view,
     workspace_view,
 )
+from .jobs import JobRunner, prune_jobs, read_job
 from ..setup import SetupPlan, Step
 
 MAX_SETUP_BODY_BYTES = 64 * 1024
@@ -104,7 +106,7 @@ def _error(status: int, message: str) -> tuple[int, dict[str, str]]:
 
 def _config_error(exc: ConfigError) -> tuple[int, dict[str, str]]:
     message = str(exc)
-    if message in {"run not found", "finding not found"} or "is not registered" in message:
+    if message in {"run not found", "finding not found", "job not found"} or "is not registered" in message:
         return _error(404, message)
     if message == "setup plan is stale; request a new preview":
         return _error(409, message)
@@ -123,6 +125,8 @@ def dispatch_get(
             return 200, workspace_view(state, env=env).to_dict()
         if parts == ["guide"]:
             return 200, _GUIDE
+        if len(parts) == 2 and parts[0] == "jobs":
+            return 200, read_job(state, parts[1])
         if len(parts) == 3 and parts[0] == "repos" and parts[2] == "branches":
             return 200, {"branches": [item.to_dict() for item in branch_views(state, parts[1], env=env)]}
         if len(parts) == 4 and parts[0] == "repos" and parts[2] == "changes":
@@ -184,7 +188,12 @@ def _setup_plan(value: object) -> SetupPlan:
 
 
 def dispatch_post(
-    state: Path, path: str, body: bytes, *, env: Mapping[str, str] | None = None
+    state: Path,
+    path: str,
+    body: bytes,
+    *,
+    env: Mapping[str, str] | None = None,
+    job_runner: JobRunner | None = None,
 ) -> tuple[int, object]:
     """Dispatch state-changing setup routes after the HTTP layer has checked CSRF."""
     parts = _parts(path)
@@ -192,6 +201,10 @@ def dispatch_post(
         return _error(404, "not found")
     try:
         payload = _json_body(body)
+        if parts == ["jobs", "prune"]:
+            if payload:
+                raise ConfigError("job prune body must be empty")
+            return 200, {"pruned": prune_jobs(state)}
         if len(parts) == 4 and parts[0] == "repos" and parts[2] == "setup" and parts[3] == "preview":
             if set(payload) not in (set(), {"hook"}) or ("hook" in payload and not isinstance(payload["hook"], bool)):
                 raise ConfigError("setup preview body must contain only a boolean hook field")
@@ -204,6 +217,14 @@ def dispatch_post(
         if len(parts) == 4 and parts[0] == "repos" and parts[2] == "actions" and parts[3] == "arbitrate":
             if set(payload) != {"branch"} or not isinstance(payload["branch"], str):
                 raise ConfigError("arbitrate action body must contain branch")
+            if job_runner is not None:
+                job = job_runner.submit(
+                    parts[1],
+                    "arbitrate",
+                    {"branch": payload["branch"]},
+                    partial(arbitrate_action, state, parts[1], payload["branch"], env=env),
+                )
+                return 202, {"job": job}
             return 200, arbitrate_action(state, parts[1], payload["branch"], env=env)
         return _error(404, "not found")
     except ConfigError as exc:
