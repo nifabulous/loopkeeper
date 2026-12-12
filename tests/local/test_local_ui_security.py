@@ -51,9 +51,17 @@ def test_health_requires_loopback_host_and_launch_token(running_server):
     status, headers, body = _request(
         server,
         path="/",
-        headers={"Host": f"127.0.0.1:{server.server_port}", "X-Loopkeeper-Token": secrets.token},
+        headers={"Host": f"127.0.0.1:{server.server_port}"},
     )
     assert status == 200 and headers["Content-Type"].startswith("text/html") and b"Loopkeeper dashboard" in body
+    assert b"/app.js" in body
+
+    status, _headers, body = _request(
+        server,
+        path="/app.js",
+        headers={"Host": f"127.0.0.1:{server.server_port}"},
+    )
+    assert status == 200 and b"location.hash" in body and b"X-Loopkeeper-Token" in body
 
     status, _headers, _body = _request(server, headers={"Host": f"127.0.0.1:{server.server_port}"})
     assert status == 403
@@ -76,6 +84,14 @@ def test_state_changing_requests_require_origin_and_csrf(running_server):
     common.update({"Origin": f"http://127.0.0.1:{server.server_port}", "X-Loopkeeper-CSRF": secrets.csrf})
     status, _headers, _body = _request(server, method="POST", path="/api/v1/setup/preview", headers=common)
     assert status == 404
+
+
+def test_browser_bootstrap_exchanges_fragment_token_for_csrf(running_server):
+    server, secrets = running_server
+    headers = {"Host": f"127.0.0.1:{server.server_port}", "X-Loopkeeper-Token": secrets.token}
+    status, _headers, body = _request(server, path="/api/v1/bootstrap", headers=headers)
+    assert status == 200
+    assert json.loads(body)["csrf"] == secrets.csrf
 
 
 def test_origins_and_request_bodies_are_bounded(running_server):

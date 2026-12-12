@@ -98,17 +98,33 @@ class _Handler(BaseHTTPRequestHandler):
         return self.rfile.read(length)
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib handler API
+        if self.headers.get("Host") != expected_host(self.server.server_port):
+            self._json(403, {"error": "invalid host"})
+            return
+        if self.path in ("/", "/app.js"):
+            try:
+                name = "index.html" if self.path == "/" else "app.js"
+                raw = importlib.resources.files("loopkeeper.resources.ui").joinpath(name).read_bytes()
+            except (FileNotFoundError, ModuleNotFoundError):
+                raw = b"" if self.path == "/app.js" else b"<!doctype html><title>Loopkeeper</title><main>Loopkeeper dashboard</main>"
+            if self.path == "/app.js":
+                self.send_response(200)
+                for key, value in _SECURITY_HEADERS.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Type", "text/javascript; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            else:
+                self._html(200, raw)
+            return
         if not self._authorized(state_changing=False):
             return
         if self.path == "/api/v1/health":
             self._json(200, {"status": "ok"})
             return
-        if self.path == "/":
-            try:
-                raw = importlib.resources.files("loopkeeper.resources.ui").joinpath("index.html").read_bytes()
-            except (FileNotFoundError, ModuleNotFoundError):
-                raw = b"<!doctype html><title>Loopkeeper</title><main>Loopkeeper dashboard</main>"
-            self._html(200, raw)
+        if self.path == "/api/v1/bootstrap":
+            self._json(200, {"csrf": self.server.launch.csrf})
             return
         self._json(404, {"error": "not found"})
 
