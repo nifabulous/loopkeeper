@@ -75,11 +75,15 @@ def _check_payload(value: object, label: str, max_bytes: int) -> dict[str, objec
     if not isinstance(value, dict):
         raise ConfigError(f"job {label} must be an object")
     try:
-        encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        encoded_size = 0
+        for chunk in json.JSONEncoder(sort_keys=True, separators=(",", ":")).iterencode(value):
+            encoded_size += len(chunk.encode("utf-8"))
+            if encoded_size > max_bytes:
+                raise ConfigError(f"job {label} exceeds {max_bytes} bytes")
+    except ConfigError:
+        raise
     except (TypeError, ValueError):
         raise ConfigError(f"job {label} must be JSON data") from None
-    if len(encoded) > max_bytes:
-        raise ConfigError(f"job {label} exceeds {max_bytes} bytes")
     return dict(value)
 
 
@@ -239,10 +243,11 @@ def _reconcile_jobs(state: Path) -> None:
 
 def _process_handler(handler: Callable[[], Mapping[str, object]], connection) -> None:
     try:
-        connection.send(("ok", dict(handler())))
+        connection.send(("ok", _check_payload(handler(), "result", MAX_JOB_RESULT_BYTES)))
     except BaseException as exc:
         try:
-            connection.send(("error", str(exc)))
+            error = str(exc).encode("utf-8")[:MAX_JOB_ERROR_BYTES].decode("utf-8", errors="ignore")
+            connection.send(("error", error))
         except Exception:
             pass
     finally:

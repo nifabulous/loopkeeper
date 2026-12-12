@@ -25,6 +25,10 @@ def _large_job():
     return {"text": "x" * (MAX_JOB_RESULT_BYTES - 1024)}
 
 
+def _oversized_job():
+    return {"text": "x" * (MAX_JOB_RESULT_BYTES * 2)}
+
+
 def test_job_runner_persists_successful_result(repo, isolated_env, tmp_path):
     state = tmp_path / "state"
     runner = JobRunner(state, max_workers=1)
@@ -133,5 +137,23 @@ def test_job_runner_drains_a_large_successful_result(repo, isolated_env, tmp_pat
             time.sleep(0.01)
         else:
             pytest.fail("large-result job did not complete")
+    finally:
+        runner.shutdown(wait=True)
+
+
+def test_job_runner_bounds_result_before_ipc(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    runner = JobRunner(state, max_workers=1, job_deadline_seconds=2)
+    try:
+        submitted = runner.submit("0123456789abcdef", "arbitrate", {}, _oversized_job)
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            record = read_job(state, submitted["job_id"])
+            if record["status"] == "failed":
+                assert "exceeds" in record["error"]
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail("oversized-result job did not fail")
     finally:
         runner.shutdown(wait=True)
