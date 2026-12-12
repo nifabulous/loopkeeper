@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import zipfile
+import tarfile
 import subprocess
 import sys
 from pathlib import Path
@@ -54,3 +55,21 @@ def test_wheel_contains_the_local_review_skill(unpacked_wheel):
         names = set(archive.namelist())
     assert f"loopkeeper/resources/{SKILL}" in names
     assert f"loopkeeper/resources/{SAFETY}" in names
+
+
+def test_sdist_contains_the_local_review_skill(tmp_path: Path):
+    build_dir = tmp_path / "dist"
+    build_dir.mkdir()
+    subprocess.run(
+        [sys.executable, "-m", "build", "--sdist", "--outdir", str(build_dir)],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    sdists = sorted(build_dir.glob("loopkeeper-*.tar.gz"))
+    assert len(sdists) == 1
+    with tarfile.open(sdists[0], "r:gz") as archive:
+        names = set(archive.getnames())
+    assert any(name.endswith(f"/src/loopkeeper/resources/{SKILL}") for name in names)
+    assert any(name.endswith(f"/src/loopkeeper/resources/{SAFETY}") for name in names)
