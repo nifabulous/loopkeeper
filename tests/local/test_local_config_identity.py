@@ -8,7 +8,7 @@ import json
 import pytest
 
 from loopkeeper.local.config_identity import (
-    CONFIG_FIELDS,
+    LEGACY_CONFIG_FIELDS,
     check_config_record,
     config_record,
     effective_api_url,
@@ -146,7 +146,7 @@ def test_the_request_timeout_does_not_change_the_fingerprint():
 def test_the_record_holds_the_configuration_and_nothing_secret():
     record = config_record("model-a", dataclasses.replace(SETTINGS, api_base_url="https://user:tok3n@example.com/v1/responses"))
     text = json.dumps(record)
-    assert set(record) == {*CONFIG_FIELDS, "fingerprint"}
+    assert set(record) == {*LEGACY_CONFIG_FIELDS, "fingerprint"}
     assert "tok3n" not in text and "user" not in text and "@" not in text
     assert record["api_url"] == "https://example.com/v1/responses"
     assert fingerprint(review_configuration("model-a", SETTINGS)) == config_record("model-a", SETTINGS)["fingerprint"]

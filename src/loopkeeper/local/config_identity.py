@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import urllib.parse
 from collections.abc import Mapping
 from pathlib import Path
@@ -34,8 +35,11 @@ CONFIG_FIELDS = (
     "reasoning_effort",
     "max_output_tokens",
     "max_output_bytes",
+    "intent_sha256",
 )
+LEGACY_CONFIG_FIELDS = CONFIG_FIELDS[:-1]
 RECORD_FIELDS = (*CONFIG_FIELDS, "fingerprint")
+LEGACY_RECORD_FIELDS = (*LEGACY_CONFIG_FIELDS, "fingerprint")
 _DEFAULT_PORTS = {"https": 443, "http": 80}
 
 
@@ -136,13 +140,18 @@ def review_configuration(model: str, settings: Settings) -> dict[str, object]:
 
 
 def fingerprint(configuration: Mapping[str, object]) -> str:
-    canonical = json.dumps({name: configuration[name] for name in CONFIG_FIELDS}, sort_keys=True, separators=(",", ":"))
+    fields = CONFIG_FIELDS if "intent_sha256" in configuration else LEGACY_CONFIG_FIELDS
+    canonical = json.dumps({name: configuration[name] for name in fields}, sort_keys=True, separators=(",", ":"))
     return FINGERPRINT_PREFIX + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def config_record(model: str, settings: Settings) -> dict[str, object]:
-    """The ``config`` field of a version 2 run record: the configuration and its fingerprint."""
+def config_record(model: str, settings: Settings, *, intent_sha256: str | None = None) -> dict[str, object]:
+    """The config field of a run record, including optional advisory intent identity."""
     configuration = review_configuration(model, settings)
+    if intent_sha256 is not None and (not isinstance(intent_sha256, str) or len(intent_sha256) != 64):
+        raise ValueError("intent_sha256 must be a 64-character hex digest")
+    if intent_sha256 is not None:
+        configuration["intent_sha256"] = intent_sha256
     return {**configuration, "fingerprint": fingerprint(configuration)}
 
 
@@ -154,14 +163,21 @@ def check_config_record(value: object) -> dict[str, object]:
     values: a later release may drop an API style or an effort level, and records made with it
     must stay readable.
     """
-    if not isinstance(value, dict) or set(value) != set(RECORD_FIELDS):
+    if not isinstance(value, dict):
         raise ValueError("config does not have exactly the fields " + ", ".join(RECORD_FIELDS))
+    fields = CONFIG_FIELDS if set(value) == set(RECORD_FIELDS) else LEGACY_CONFIG_FIELDS
+    if set(value) != set(fields) | {"fingerprint"}:
+        raise ValueError("config does not have exactly the fields " + ", ".join(fields))
     for name in ("model", "api_style", "api_url", "reasoning_effort", "fingerprint"):
         if not isinstance(value[name], str) or not value[name]:
             raise ValueError(f"config {name} is not text")
     for name in ("protocol", "max_output_tokens", "max_output_bytes"):
         if not isinstance(value[name], int) or isinstance(value[name], bool) or value[name] < 1:
             raise ValueError(f"config {name} is not a positive integer")
+    if "intent_sha256" in fields and value["intent_sha256"] is not None and (
+        not isinstance(value["intent_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["intent_sha256"])
+    ):
+        raise ValueError("config intent_sha256 is not a valid digest")
     if "@" in urllib.parse.urlsplit(str(value["api_url"])).netloc:
         raise ValueError("config api_url carries user info")
     if fingerprint(value) != value["fingerprint"]:

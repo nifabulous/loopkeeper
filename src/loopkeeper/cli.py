@@ -274,6 +274,7 @@ def _render_manifest_prompt(manifest: dict, trusted_root: Path, untrusted_root: 
     untrusted_cfg = manifest.get("untrusted", {})  # type: ignore[assignment]
     metadata_text: str | None = None
     diff_text: str | None = None
+    intent_text: str | None = None
     if isinstance(untrusted_cfg, dict):
         meta_rel = untrusted_cfg.get("metadata")
         diff_rel = untrusted_cfg.get("diff")
@@ -281,6 +282,9 @@ def _render_manifest_prompt(manifest: dict, trusted_root: Path, untrusted_root: 
             metadata_text = _read_untrusted_file(untrusted_root, meta_rel, 100000)
         if isinstance(diff_rel, str) and diff_rel:
             diff_text = _read_untrusted_file(untrusted_root, diff_rel, 100000)
+        intent_rel = untrusted_cfg.get("intent")
+        if isinstance(intent_rel, str) and intent_rel:
+            intent_text = _read_untrusted_file(untrusted_root, intent_rel, 8192)
     if metadata_text is None or diff_text is None:
         raise ConfigError("review manifest references unreadable untrusted artifacts")
     open_findings = _read_open_findings(untrusted_root, untrusted_cfg)
@@ -300,6 +304,7 @@ def _render_manifest_prompt(manifest: dict, trusted_root: Path, untrusted_root: 
         previous_review=None,
         checks=None,
         open_findings=open_findings,
+        intent=intent_text,
     )
     return render_review_prompt(policy, redaction, artifacts_untrusted)
 

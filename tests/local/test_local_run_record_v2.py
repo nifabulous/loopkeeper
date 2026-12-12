@@ -54,7 +54,7 @@ def _as_version_1(path: Path) -> None:
 def test_a_new_record_is_version_2_with_the_review_configuration(repo, model_env, fake_model, isolated_env):
     _review(repo, fake_model)
     [run] = _runs(repo, isolated_env)
-    assert run["schema"] == RUN_SCHEMA == 2
+    assert run["schema"] == RUN_SCHEMA == 3
     assert run["config"] == config_record("test-model", SETTINGS)
     assert SECRET_API_KEY not in _run_json(repo, isolated_env).read_text(encoding="utf-8")
 
@@ -136,7 +136,7 @@ def test_a_version_1_record_is_readable_and_never_rewritten(repo, model_env, fak
     _commit(repo, "print('v3')\n")
     _review(repo, fake_model)
     assert path.read_bytes() == before
-    assert [run["schema"] for run in _runs(repo, isolated_env)] == [1, 2]
+    assert [run["schema"] for run in _runs(repo, isolated_env)] == [1, 3]
 
 
 def test_version_1_fixtures_can_still_be_written_and_listed(tmp_path):
@@ -158,7 +158,7 @@ def test_a_version_2_record_needs_its_config_to_be_written(tmp_path):
     record.update(schema=2, run_id=run_id)
     with pytest.raises(ValueError, match="missing"):
         write_run_record(run_dir, record)
-    with pytest.raises(ValueError, match="not one of"):
+    with pytest.raises(ValueError, match="config does not have exactly"):
         write_run_record(run_dir, {**record, "schema": 3, "config": {}})
 
 
@@ -176,7 +176,7 @@ def test_a_version_2_record_with_a_config_that_could_not_be_read_back_is_not_wri
 @pytest.mark.parametrize(
     "mutate, message",
     [
-        (lambda r: r.update(schema=3), "unsupported run record version 3"),
+        (lambda r: r.update(schema=4), "unsupported run record version 4"),
         (lambda r: r.update(schema=0), "unsupported run record version 0"),
         (lambda r: r.update(schema=-1), "unsupported run record version -1"),
         (lambda r: (r.pop("config"), r.update(schema=True)), "run record is corrupt"),

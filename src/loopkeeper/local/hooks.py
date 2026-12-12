@@ -359,7 +359,7 @@ def _same_review_target(record: Mapping[str, object], head_sha: str, tree_sha: s
 def record_fingerprint(record: Mapping[str, object]) -> str | None:
     """The configuration fingerprint a run record carries; None for a version 1 record, which has none."""
     config = record.get("config")
-    if record.get("schema") == 2 and isinstance(config, Mapping) and isinstance(config.get("fingerprint"), str):
+    if record.get("schema") in (2, 3) and isinstance(config, Mapping) and isinstance(config.get("fingerprint"), str):
         return str(config["fingerprint"])
     return None
 
