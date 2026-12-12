@@ -24,6 +24,7 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
         "/api/v1/guide",
     ):
         assert route in app
+    assert "capabilities" in app
     assert "method: 'POST'" in app
     assert "location.hash" in app
     assert "textContent" in app

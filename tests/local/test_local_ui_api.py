@@ -76,6 +76,18 @@ def test_run_lookup_and_guide_are_bounded_and_unknown_routes_are_not_found(repo,
     assert body["error"] == "not found"
 
 
+def test_guide_exposes_agent_capabilities_and_executor_boundary(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    _registered(repo, state)
+
+    status, guide = dispatch_get(state, "/api/v1/guide")
+    assert status == 200
+    capabilities = {item["name"]: item for item in guide["capabilities"]}
+    assert {"triage", "arbitrate", "domain-researcher", "feasibility-researcher", "impact-researcher", "precedent-researcher"} <= set(capabilities)
+    assert capabilities["verifying-executor"]["status"] == "unavailable"
+    assert "sandbox" in capabilities["verifying-executor"]["reason"].lower()
+
+
 def test_setup_preview_and_apply_reuse_init_services_and_reject_stale_plans(
     repo, isolated_env, tmp_path, monkeypatch
 ):

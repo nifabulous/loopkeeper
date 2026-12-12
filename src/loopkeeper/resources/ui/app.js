@@ -342,6 +342,13 @@
     array(data.safety).forEach((item) => list.append(element('li', '', value(item))));
     safety.append(list);
     columns.append(safety);
+    const capabilities = card();
+    capabilities.append(element('h2', '', 'Dashboard capabilities'));
+    array(data.capabilities).forEach((capability) => {
+      const summary = `${value(capability.summary)} ${value(capability.reason)}`;
+      capabilities.append(dataRow(value(capability.name), `${value(capability.status)} / ${summary}`));
+    });
+    columns.append(capabilities);
     app.append(columns);
   };
 
