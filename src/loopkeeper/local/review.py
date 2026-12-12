@@ -20,6 +20,7 @@ from .locks import require_posix_locking, review_lock
 from .paths import config_file, default_trust_key_file, reject_inside_work_tree, state_dir
 from .git import run_git
 from .registry import RepoInfo, register, resolve_repo
+from .intent import ChangeIntent, load_change_intent
 from .sessions import append_round, load_session
 from .runs import (
     MODES,
@@ -52,6 +53,7 @@ def add_local_review_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--base", default=None, help="base ref (default: origin/main, origin/master, main, master, as full ref names)")
     parser.add_argument("--head", default="HEAD", help="revision to review (default: HEAD)")
     parser.add_argument("--session", default=None, help="attach this bounded review session")
+    parser.add_argument("--intent", default=None, help="optional advisory change-intent file inside the repository")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--staged", dest="mode", action="store_const", const="staged", help="review the index")
     mode.add_argument("--committed", dest="mode", action="store_const", const="committed", help="review commits only")
@@ -120,6 +122,7 @@ def _stage(
     work_dir: Path,
     key,
     open_findings=None,
+    intent: ChangeIntent | None = None,
 ) -> StagedWorkspace:
     return stage_workspace(
         root=info.root,
@@ -132,6 +135,7 @@ def _stage(
         max_output_bytes=local.settings.max_output_bytes,
         key=key,
         open_findings=open_findings,
+        intent=intent,
     )
 
 
@@ -162,13 +166,19 @@ def _open_findings_source(args: argparse.Namespace, info: RepoInfo, base: BaseRe
 
 
 def _dry_run(
-    args: argparse.Namespace, info: RepoInfo, base: BaseRef, key_path: Path, local: LocalSettings, state: Path
+    args: argparse.Namespace,
+    info: RepoInfo,
+    base: BaseRef,
+    key_path: Path,
+    local: LocalSettings,
+    state: Path,
+    intent: ChangeIntent | None,
 ) -> int:
     from ..cli import review_prompt_coverage
 
     key = load_trust_key(key_path, create=False, repair_mode=False)
     with tempfile.TemporaryDirectory(prefix="loopkeeper-local-dry-") as tmp:
-        staged = _stage(args, info, base, local, Path(tmp), key, _open_findings_source(args, info, base, state))
+        staged = _stage(args, info, base, local, Path(tmp), key, _open_findings_source(args, info, base, state), intent)
         if key is not None:
             trust = staged.manifest["trust"]
             assert isinstance(trust, dict)
@@ -186,7 +196,15 @@ def _dry_run(
             "diff_bytes": len(collected.diff.encode("utf-8")),
             "diff_truncated": collected.diff_truncated or bool(coverage.cut(trusted=False)),
             "open_findings": staged.open_finding_count,
-            "config_fingerprint": config_record(local.model, local.settings)["fingerprint"] if local.model else None,
+            "config_fingerprint": (
+                config_record(
+                    local.model,
+                    local.settings,
+                    intent_sha256=intent.sha256 if intent is not None else None,
+                )["fingerprint"]
+                if local.model
+                else None
+            ),
             "context_files": list(staged.context_files),
             "key_file": str(key_path),
             "key_status": "present" if key is not None else "would-create",
@@ -226,11 +244,12 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
     key_path = reject_inside_work_tree(
         Path(args.trust_key_file) if args.trust_key_file else default_trust_key_file(env), info.root, "trust key file"
     )
+    intent = load_change_intent(info.root, Path(args.intent) if args.intent else None)
     local = resolve_local_settings(_flags(args), env, config_file(env), info.root)
     known_secrets.append(local.api_key)  # every later error, stderr included, is redacted with it
     base = resolve_base(info.root, args.base, args.head, args.remote, allow_same_head=False)
     if args.dry_run:
-        return _dry_run(args, info, base, key_path, local, state)
+        return _dry_run(args, info, base, key_path, local, state, intent)
 
     if local.model is None:
         raise ConfigError('no model bound: pass --model, set LOOPKEEPER_MODEL, or set "model" in the local config')
@@ -238,7 +257,11 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
         raise ConfigError(
             'no API key: pass --api-key-file, set LOOPKEEPER_API_KEY, or set "api_key_file" in the local config'
         )
-    config = config_record(local.model, local.settings)  # before any run directory exists: a bad URL port fails here
+    config = config_record(
+        local.model,
+        local.settings,
+        intent_sha256=intent.sha256 if intent is not None else None,
+    )  # before any run directory exists: a bad URL port fails here
     require_posix_locking()
     key = load_trust_key(key_path, create=True, repair_mode=True)
     assert key is not None
@@ -274,7 +297,16 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
         }
         try:
             with tempfile.TemporaryDirectory(prefix="loopkeeper-local-") as tmp:
-                staged = _stage(args, info, base, local, Path(tmp), key, _open_findings_source(args, info, base, state))
+                staged = _stage(
+                    args,
+                    info,
+                    base,
+                    local,
+                    Path(tmp),
+                    key,
+                    _open_findings_source(args, info, base, state),
+                    intent,
+                )
                 collected = staged.collected
                 record.update(
                     branch=args.branch_label or collected.branch,

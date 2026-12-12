@@ -25,6 +25,7 @@ from ..errors import ConfigError, TrustError
 from ..prompt import PreviousFinding
 from .base import base_candidates, resolve_commit, select_base
 from .git import run_git, run_git_bytes, run_git_capped, stream_git
+from .intent import ChangeIntent
 from .paths import ensure_private_dir
 
 POLICY_REL = ".github/codex/review-policy.md"
@@ -444,10 +445,13 @@ def build_manifest(
     context_files: list[str],
     max_output_bytes: int,
     open_findings_file: str | None = None,
+    intent_file: str | None = None,
 ) -> dict[str, object]:
     untrusted = {"metadata": "metadata.json", "diff": "diff.patch"}
     if open_findings_file is not None:
         untrusted["open_findings"] = open_findings_file
+    if intent_file is not None:
+        untrusted["intent"] = intent_file
     return {
         "manifest": 1,
         "kind": "review",
@@ -496,6 +500,7 @@ def stage_workspace(
     max_output_bytes: int,
     key: TrustKey | None,
     open_findings: Callable[[CollectedDiff], Sequence[PreviousFinding]] | None = None,
+    intent: ChangeIntent | None = None,
 ) -> StagedWorkspace:
     """Write trusted/, untrusted/ and manifest.json under *work_dir*; sign when *key* is given."""
     collected = _collect_stable(root, base, head_ref, mode, max_diff_bytes)
@@ -552,6 +557,10 @@ def stage_workspace(
         )
     (untrusted_root / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     (untrusted_root / "diff.patch").write_text(collected.diff, encoding="utf-8")
+    intent_file = None
+    if intent is not None:
+        intent_file = "change-intent.md"
+        (untrusted_root / intent_file).write_text(intent.text, encoding="utf-8")
 
     manifest = build_manifest(
         repo=repo_slug,
@@ -560,6 +569,7 @@ def stage_workspace(
         context_files=context_files,
         max_output_bytes=max_output_bytes,
         open_findings_file=open_findings_file,
+        intent_file=intent_file,
     )
     if key is not None:
         manifest = sign_caller_attestation(manifest, key.key_id, key.secret)

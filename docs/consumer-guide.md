@@ -109,6 +109,7 @@ review history or push decision:
 ```text
 loopkeeper sessions start --repo PATH --branch NAME --head REV --json
 loopkeeper local-review --repo PATH --committed --session SESSION_ID --json
+loopkeeper local-review --repo PATH --committed --intent PATH --json
 loopkeeper sessions list --repo PATH --json
 loopkeeper sessions show --repo PATH --session SESSION_ID --json
 loopkeeper sessions resume --repo PATH --session SESSION_ID --json

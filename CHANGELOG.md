@@ -12,6 +12,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Sessions pause at the soft gate, stop at the hard cap or repeated stuck and
   unverifiable rounds, and never affect the arbiter or push gate. Attach a
   committed `local-review` with `--session SESSION_ID` to advance a session.
+- Optional change intent can be supplied with `local-review --intent PATH`.
+  Intent is bounded, untrusted advisory input and its digest is bound into the
+  review configuration so changing it cannot reuse an old pass.
 
 ## [0.2.0] - 2026-12-12
 

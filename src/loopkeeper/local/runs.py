@@ -11,10 +11,10 @@ from pathlib import Path
 from ..errors import ConfigError
 from .paths import atomic_write_text, dump_json, ensure_private_dir, load_json_strict
 
-# Run record versions this Loopkeeper reads. Version 1 records have no ``config``; they stay readable
-# and are never rewritten (PRD 3.1 FR-03). Every new record is version 2.
-RUN_SCHEMA = 2
-SUPPORTED_RUN_SCHEMAS = (1, 2)
+# Run record versions this Loopkeeper reads. Version 1 records have no ``config``; versions 2 and 3
+# remain readable so intent-aware reviews never strand existing evidence.
+RUN_SCHEMA = 3
+SUPPORTED_RUN_SCHEMAS = (1, 2, 3)
 # A run that failed after the model replied: unlike "error", it may hide a review
 # that found problems, so it is never passed over (spec 7.7).
 STATUS_ERROR_AFTER_REPLY = "error-after-reply"
@@ -46,6 +46,7 @@ RUN_FIELDS = (
 )
 # Version 2 adds the effective review configuration and its fingerprint (``config_identity``).
 RUN_FIELDS_V2 = (*RUN_FIELDS, "config")
+RUN_FIELDS_V3 = RUN_FIELDS_V2
 TRIGGERS = ("cli", "hook", "dashboard")
 MODES = ("branch", "staged", "committed")
 MAX_ERROR_BYTES = 512
@@ -112,20 +113,22 @@ def run_fields(schema: object) -> tuple[str, ...]:
         return RUN_FIELDS
     if schema == 2:
         return RUN_FIELDS_V2
+    if schema == 3:
+        return RUN_FIELDS_V3
     raise ValueError(f"run record version {schema!r} is not one of {SUPPORTED_RUN_SCHEMAS}")
 
 
 def write_run_record(run_dir: Path, record: Mapping[str, object]) -> None:
     """Write ``run.json`` last and atomically; its presence marks the run complete.
 
-    Loopkeeper writes version 2 (``RUN_SCHEMA``). Version 1 is accepted for fixtures only.
+    Loopkeeper writes version 3 (``RUN_SCHEMA``). Versions 1 and 2 remain readable.
     """
     expected = run_fields(record.get("schema"))
     missing = [name for name in expected if name not in record]
     extra = sorted(set(record) - set(expected))
     if missing or extra:
         raise ValueError(f"run record fields wrong: missing {missing}, unexpected {extra}")
-    if record["schema"] == 2:  # never write a record that read_run_record would call corrupt
+    if record["schema"] in (2, 3):  # never write a record that read_run_record would call corrupt
         from .config_identity import check_config_record
 
         check_config_record(record["config"])
@@ -144,7 +147,7 @@ def read_run_record(path: Path) -> dict[str, object]:
         )
     if type(schema) is not int or set(data) != set(run_fields(schema)):  # noqa: E721
         raise ConfigError(f"run record is corrupt (unexpected fields or schema): {path}")
-    if schema == 2:
+    if schema in (2, 3):
         from .config_identity import check_config_record
 
         try:
