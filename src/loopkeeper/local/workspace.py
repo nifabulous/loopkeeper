@@ -112,7 +112,14 @@ def check_revision(value: str, label: str) -> str:
     return value
 
 
-def resolve_base(root: Path, requested: str | None, head_ref: str = "HEAD", remote: str | None = None) -> BaseRef:
+def resolve_base(
+    root: Path,
+    requested: str | None,
+    head_ref: str = "HEAD",
+    remote: str | None = None,
+    *,
+    allow_same_head: bool = True,
+) -> BaseRef:
     """``--base`` if given, else the shared closest-base resolver's selection.
 
     Refs relative to HEAD are refused: the trusted revision is the merge base, so a
@@ -135,13 +142,16 @@ def resolve_base(root: Path, requested: str | None, head_ref: str = "HEAD", remo
     if head_sha is None:
         raise ConfigError(f'head revision "{head_ref}" not found')
     try:
-        selected = select_base(root, head_sha, remote=remote, allow_same_head=True)
+        selected = select_base(root, head_sha, remote=remote, allow_same_head=allow_same_head)
     except ConfigError:
         # Preserve the old diagnostic from collect_diff for an unrelated head:
         # a resolved candidate is still useful context even when no merge base exists.
         for candidate in base_candidates(root, remote):
             candidate_sha = resolve_commit(root, candidate)
             if candidate_sha is not None:
+                merge_base = (run_git(root, ["merge-base", candidate_sha, head_sha], allow_failure=True) or "").strip()
+                if not allow_same_head and merge_base == head_sha:
+                    continue
                 return BaseRef(ref=candidate, sha=candidate_sha)
         raise
     candidate_sha = resolve_commit(root, selected.ref)

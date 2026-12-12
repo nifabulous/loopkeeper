@@ -223,6 +223,37 @@ def test_findings_mark_rejects_unknown_run_finding_and_oversized_note(repo, isol
     assert "2,000" in capsys.readouterr().err
 
 
+def test_findings_mark_rejects_terminal_control_characters_in_file(repo, isolated_env, tmp_path, monkeypatch, capsys):
+    state = tmp_path / "state"
+    monkeypatch.setenv("LOOPKEEPER_STATE_DIR", str(state))
+    run_id, run_dir, _repo_id = _run_with_review(repo, state)
+    (run_dir / "review.md").write_text(
+        '# Review\n\n<!-- loopkeeper-verdict: {"schema":2,"verdict":"BLOCK","findings":['
+        '{"sev":"P1","state":"NEW","file":"app.py\\u001b[31m","cat":"security","id":"unsafe-print"}]} -->\n',
+        encoding="utf-8",
+    )
+
+    assert main(
+        [
+            "findings",
+            "mark",
+            "--repo",
+            str(repo),
+            "--run",
+            run_id,
+            "--finding",
+            "unsafe-print",
+            "--file",
+            "app.py\x1b[31m",
+            "--category",
+            "security",
+            "--as",
+            "fixed",
+        ]
+    ) == 2
+    assert "invalid file" in capsys.readouterr().err
+
+
 def test_findings_list_rejects_corrupt_or_symlinked_store(repo, isolated_env, tmp_path, monkeypatch):
     state = tmp_path / "state"
     monkeypatch.setenv("LOOPKEEPER_STATE_DIR", str(state))

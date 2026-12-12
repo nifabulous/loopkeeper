@@ -261,6 +261,21 @@ def test_local_review_target_remote_uses_the_hook_target_base(repo, tmp_path, mo
     assert run["trusted_revision"] == hook.merge_base
 
 
+def test_same_head_base_semantics_match_hand_and_hook(repo, tmp_path):
+    remote = tmp_path / "same-head.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "branch", "-f", "main", "HEAD")
+    git(repo, "push", "-q", "--no-verify", "origin", "HEAD:refs/heads/main")
+    git(repo, "fetch", "-q", "origin")
+
+    hook = expected_base(repo, _sha(repo), base_candidates(repo, None))
+    assert hook is None
+    with pytest.raises(ConfigError, match="could not resolve a base revision"):
+        resolve_base(repo, None, allow_same_head=False)
+    assert resolve_base(repo, None, allow_same_head=True).ref == "refs/remotes/origin/main"
+
+
 def test_hand_review_with_the_default_base_satisfies_the_hook(repo, model_env, fake_model):
     fake_model.text = CLEAN_REVIEW
     assert main(["local-review", "--repo", str(repo), "--committed"]) == 0

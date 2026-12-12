@@ -109,3 +109,22 @@ def test_remove_purge_waits_for_an_active_review_lock(repo, isolated_env, tmp_pa
 
     assert repo_id in load_registry(state)
     assert (state / "repos" / repo_id).exists()
+
+
+def test_remove_purge_rolls_back_when_tombstone_cleanup_fails(repo, isolated_env, tmp_path, monkeypatch, capsys):
+    state = tmp_path / "state"
+    monkeypatch.setenv("LOOPKEEPER_STATE_DIR", str(state))
+    assert main(["repos", "add", "--repo", str(repo)]) == 0
+    repo_id = capsys.readouterr().out.split()[0]
+    create_run_dir(state, repo_id)
+
+    import loopkeeper.local.registry as registry
+
+    def fail_cleanup(_path):
+        raise OSError("simulated cleanup failure")
+
+    monkeypatch.setattr(registry.shutil, "rmtree", fail_cleanup)
+    assert main(["repos", "remove", repo_id, "--purge", "--yes"]) == 1
+    assert repo_id in load_registry(state)
+    assert (state / "repos" / repo_id).exists()
+    assert list((state / "repos").glob(f".{repo_id}.purge.*")) == []

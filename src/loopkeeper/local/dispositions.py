@@ -91,7 +91,12 @@ def _check_note(note: object) -> str:
 def _check_identity(finding_id: object, file: object, category: object) -> tuple[str, str, str]:
     if not is_identity_slug(finding_id):
         raise ConfigError(f"disposition has invalid finding_id: {finding_id!r}")
-    if not isinstance(file, str) or not file or len(file) > 256 or "\n" in file:
+    if (
+        not isinstance(file, str)
+        or not file
+        or len(file) > 256
+        or any(ord(char) < 0x20 or ord(char) == 0x7F for char in file)
+    ):
         raise ConfigError(f"disposition has invalid file: {file!r}")
     if any(marker in file for marker in ("<", ">", "`", "{", "}", "--")):
         raise ConfigError(f"disposition has invalid file: {file!r}")

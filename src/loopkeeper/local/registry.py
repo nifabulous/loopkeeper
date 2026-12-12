@@ -182,6 +182,7 @@ def remove_repo(
             repos = load_registry(state)
             if repo_id not in repos:
                 return RemoveResult(repo_id, False, False, path, 0)
+            original_entry = repos[repo_id]
             tombstone: Path | None = None
             run_count = _run_count(path) if purge and path.exists() else 0
             if purge and before_purge is not None:
@@ -198,7 +199,19 @@ def remove_repo(
                     os.replace(tombstone, path)
                 raise
             if tombstone is not None:
-                shutil.rmtree(tombstone)
+                try:
+                    shutil.rmtree(tombstone)
+                except BaseException:
+                    # Do not leave the registry unregistered while state remains
+                    # under a hidden tombstone. Restore both sides and surface
+                    # the cleanup failure to the caller.
+                    repos[repo_id] = original_entry
+                    try:
+                        _save_registry(state, repos)
+                    finally:
+                        if tombstone.exists() and not path.exists():
+                            os.replace(tombstone, path)
+                    raise
             return RemoveResult(repo_id, True, purge, path, run_count)
 
 
