@@ -198,6 +198,31 @@ def change_view(
     )
 
 
+def arbitrate_action(
+    state: Path, repo_id: str, branch: str, *, env: Mapping[str, str] | None = None
+) -> dict[str, object]:
+    """Expose the existing deterministic arbiter as a dashboard action."""
+    change = change_view(state, repo_id, branch, env=env)
+    assurance = change.assurance
+    decision = assurance.get("arbiter")
+    if not isinstance(decision, dict):
+        reason = assurance.get("reason") if assurance.get("status") == "unavailable" else "no valid local history"
+        return {
+            "repo": change.repo.to_dict(),
+            "branch": branch,
+            "head_sha": assurance.get("head_sha"),
+            "decision": None,
+            "reason": str(reason),
+        }
+    return {
+        "repo": change.repo.to_dict(),
+        "branch": branch,
+        "head_sha": assurance.get("head_sha"),
+        "decision": decision,
+        "reason": "",
+    }
+
+
 def _local_branches(root: Path) -> dict[str, str]:
     raw, truncated = run_git_capped(
         root,

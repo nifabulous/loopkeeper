@@ -21,6 +21,7 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
         "/api/v1/workspace",
         "/api/v1/repos/",
         "/setup/apply",
+        "/actions/arbitrate",
         "/api/v1/guide",
     ):
         assert route in app

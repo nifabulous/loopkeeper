@@ -88,6 +88,29 @@ def test_guide_exposes_agent_capabilities_and_executor_boundary(repo, isolated_e
     assert "sandbox" in capabilities["verifying-executor"]["reason"].lower()
 
 
+def test_arbitrate_action_reuses_bounded_assurance_without_a_model(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+
+    status, result = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/actions/arbitrate",
+        json.dumps({"branch": "feature"}).encode("utf-8"),
+    )
+    assert status == 200
+    assert result["branch"] == "feature"
+    assert result["decision"] is None
+    assert result["reason"] == "no valid local history"
+
+    status, body = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/actions/arbitrate",
+        json.dumps({"branch": "not a branch"}).encode("utf-8"),
+    )
+    assert status == 400
+    assert "valid branch" in body["error"]
+
+
 def test_setup_preview_and_apply_reuse_init_services_and_reject_stale_plans(
     repo, isolated_env, tmp_path, monkeypatch
 ):
