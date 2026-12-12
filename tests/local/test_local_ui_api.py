@@ -111,6 +111,30 @@ def test_arbitrate_action_reuses_bounded_assurance_without_a_model(repo, isolate
     assert "valid branch" in body["error"]
 
 
+def test_arbitrate_action_returns_a_decision_without_a_model_call(
+    repo, isolated_env, tmp_path, monkeypatch, model_env, fake_model
+):
+    state = tmp_path / "state"
+    monkeypatch.setenv("LOOPKEEPER_STATE_DIR", str(state))
+    info = _registered(repo, state)
+    fake_model.text = 'No issues.\n\n<!-- loopkeeper-verdict: {"schema":2,"verdict":"CLEAN","findings":[]} -->'
+    assert main(["local-review", "--repo", str(repo), "--committed", "--base", "main"]) == 0
+    fake_model.error = RuntimeError("arbiter action must not call a model")
+
+    status, result = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/actions/arbitrate",
+        json.dumps({"branch": "feature"}).encode("utf-8"),
+    )
+    assert status == 200
+    from loopkeeper.local.git import run_git
+
+    assert result["head_sha"] == (run_git(repo, ["rev-parse", "HEAD"]) or "").strip()
+    assert result["decision"]["recommendation"] in {"MERGE-CLEAN", "MERGE-WITH-GAPS", "NEEDS-HUMAN"}
+    assert result["decision"]["round_count"] == 1
+    assert result["reason"] == ""
+
+
 def test_setup_preview_and_apply_reuse_init_services_and_reject_stale_plans(
     repo, isolated_env, tmp_path, monkeypatch
 ):
