@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import partial
 import json
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -18,7 +19,7 @@ from ..dashboard_service import (
     setup_view,
     workspace_view,
 )
-from .jobs import JobRunner, read_job
+from .jobs import JobRunner, prune_jobs, read_job
 from ..setup import SetupPlan, Step
 
 MAX_SETUP_BODY_BYTES = 64 * 1024
@@ -200,6 +201,10 @@ def dispatch_post(
         return _error(404, "not found")
     try:
         payload = _json_body(body)
+        if parts == ["jobs", "prune"]:
+            if payload:
+                raise ConfigError("job prune body must be empty")
+            return 200, {"pruned": prune_jobs(state)}
         if len(parts) == 4 and parts[0] == "repos" and parts[2] == "setup" and parts[3] == "preview":
             if set(payload) not in (set(), {"hook"}) or ("hook" in payload and not isinstance(payload["hook"], bool)):
                 raise ConfigError("setup preview body must contain only a boolean hook field")
@@ -217,7 +222,7 @@ def dispatch_post(
                     parts[1],
                     "arbitrate",
                     {"branch": payload["branch"]},
-                    lambda: arbitrate_action(state, parts[1], payload["branch"], env=env),
+                    partial(arbitrate_action, state, parts[1], payload["branch"], env=env),
                 )
                 return 202, {"job": job}
             return 200, arbitrate_action(state, parts[1], payload["branch"], env=env)

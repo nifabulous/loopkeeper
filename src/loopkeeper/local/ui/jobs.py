@@ -1,23 +1,27 @@
 """Bounded durable jobs for dashboard actions.
 
-Jobs are deliberately small infrastructure: records are atomic JSON, workers
-run outside the HTTP handler, and a handler result is bounded before it is
-written. Model-backed actions can use this boundary later without changing the
-browser contract.
+Jobs are atomic JSON records. Workers execute handlers in a short-lived forked
+process so a wall-clock deadline can terminate a stuck action. A restart
+reconciles in-flight records, and the store has cumulative count and byte caps.
 """
 
 from __future__ import annotations
 
 import json
+import multiprocessing
+import os
+import pickle
 import re
 import secrets
 import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import shutil
 
 from ...errors import ConfigError
+from ..locks import METADATA_LOCK_TIMEOUT, metadata_lock
 from ..paths import atomic_write_text, dump_json, ensure_private_dir, load_json_strict
 
 JOB_SCHEMA = 1
@@ -27,9 +31,25 @@ JOB_STATUSES = {"queued", "running", "succeeded", "failed"}
 MAX_JOB_INPUT_BYTES = 64 * 1024
 MAX_JOB_RESULT_BYTES = 512 * 1024
 MAX_JOB_ERROR_BYTES = 512
+MAX_JOB_RECORDS = 256
+MAX_JOB_STORE_BYTES = 16 * 1024 * 1024
 MAX_PENDING_JOBS = 8
+JOB_DEADLINE_SECONDS = 30.0
+JOB_RETENTION_SECONDS = 7 * 24 * 60 * 60
 _JOB_FIELDS = frozenset(
-    {"schema", "job_id", "repo_id", "kind", "status", "input", "result", "error", "created_at", "started_at", "finished_at"}
+    {
+        "schema",
+        "job_id",
+        "repo_id",
+        "kind",
+        "status",
+        "input",
+        "result",
+        "error",
+        "created_at",
+        "started_at",
+        "finished_at",
+    }
 )
 
 
@@ -75,12 +95,51 @@ def _validate_record(record: object, path: Path) -> dict[str, object]:
     _check_payload(record["input"], "input", MAX_JOB_INPUT_BYTES)
     if record["result"] is not None:
         _check_payload(record["result"], "result", MAX_JOB_RESULT_BYTES)
-    if record["error"] is not None and (not isinstance(record["error"], str) or len(record["error"].encode("utf-8")) > MAX_JOB_ERROR_BYTES):
+    if record["error"] is not None and (
+        not isinstance(record["error"], str) or len(record["error"].encode("utf-8")) > MAX_JOB_ERROR_BYTES
+    ):
         raise ConfigError(f"job record is corrupt (error): {path}")
     for field in ("created_at", "started_at", "finished_at"):
         if record[field] is not None and not isinstance(record[field], str):
             raise ConfigError(f"job record is corrupt ({field}): {path}")
     return dict(record)
+
+
+def _job_directories(state: Path, limit: int) -> tuple[list[Path], bool]:
+    root = _jobs_root(state)
+    if not root.exists() and not root.is_symlink():
+        return [], False
+    if root.is_symlink() or not root.is_dir():
+        raise ConfigError(f"job store is not a directory: {root}")
+    candidates: list[Path] = []
+    with os.scandir(root) as iterator:
+        while len(candidates) < limit + 1:
+            try:
+                item = next(iterator)
+            except StopIteration:
+                break
+            if item.is_symlink() or not item.is_dir(follow_symlinks=False) or JOB_ID_RE.fullmatch(item.name) is None:
+                continue
+            candidates.append(Path(item.path))
+    candidates.sort(key=lambda path: path.name)
+    return candidates, len(candidates) > limit
+
+
+def _store_usage(state: Path) -> tuple[int, int]:
+    directories, truncated = _job_directories(state, MAX_JOB_RECORDS)
+    if truncated:
+        raise ConfigError("job store record quota is full; remove completed jobs before retrying")
+    total = 0
+    count = 0
+    for directory in directories:
+        path = directory / "job.json"
+        if not path.exists() and not path.is_symlink():
+            continue
+        count += 1
+        total += path.stat().st_size
+    if count >= MAX_JOB_RECORDS or total >= MAX_JOB_STORE_BYTES:
+        raise ConfigError("job store quota is full; remove completed jobs before retrying")
+    return count, total
 
 
 def create_job(state: Path, repo_id: str, kind: str, input_data: Mapping[str, object]) -> dict[str, object]:
@@ -89,30 +148,32 @@ def create_job(state: Path, repo_id: str, kind: str, input_data: Mapping[str, ob
     if kind not in JOB_KINDS:
         raise ConfigError(f"unsupported job kind: {kind}")
     payload = _check_payload(dict(input_data), "input", MAX_JOB_INPUT_BYTES)
-    root = ensure_private_dir(_jobs_root(state))
-    for _ in range(100):
-        job_id = _new_job_id()
-        directory = root / job_id
-        try:
-            directory.mkdir(mode=0o700)
-        except FileExistsError:
-            continue
-        now = _now()
-        record = {
-            "schema": JOB_SCHEMA,
-            "job_id": job_id,
-            "repo_id": repo_id,
-            "kind": kind,
-            "status": "queued",
-            "input": payload,
-            "result": None,
-            "error": None,
-            "created_at": now,
-            "started_at": None,
-            "finished_at": None,
-        }
-        atomic_write_text(directory / "job.json", dump_json(record))
-        return record
+    with metadata_lock(state, METADATA_LOCK_TIMEOUT):
+        root = ensure_private_dir(_jobs_root(state))
+        _store_usage(state)
+        for _ in range(100):
+            job_id = _new_job_id()
+            directory = root / job_id
+            try:
+                directory.mkdir(mode=0o700)
+            except FileExistsError:
+                continue
+            now = _now()
+            record = {
+                "schema": JOB_SCHEMA,
+                "job_id": job_id,
+                "repo_id": repo_id,
+                "kind": kind,
+                "status": "queued",
+                "input": payload,
+                "result": None,
+                "error": None,
+                "created_at": now,
+                "started_at": None,
+                "finished_at": None,
+            }
+            atomic_write_text(directory / "job.json", dump_json(record))
+            return record
     raise ConfigError("could not allocate a dashboard job ID")
 
 
@@ -121,6 +182,29 @@ def read_job(state: Path, job_id: str) -> dict[str, object]:
     if not path.exists() and not path.is_symlink():
         raise ConfigError("job not found")
     return _validate_record(load_json_strict(path, "job record"), path)
+
+
+def prune_jobs(state: Path, *, older_than_seconds: int = JOB_RETENTION_SECONDS) -> int:
+    if not isinstance(older_than_seconds, int) or isinstance(older_than_seconds, bool) or older_than_seconds < 0:
+        raise ValueError("job retention must be a non-negative integer")
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=older_than_seconds)
+    directories, _truncated = _job_directories(state, MAX_JOB_RECORDS)
+    removed = 0
+    for directory in directories:
+        try:
+            record = read_job(state, directory.name)
+        except ConfigError:
+            continue
+        if record["status"] not in {"succeeded", "failed"} or not isinstance(record["finished_at"], str):
+            continue
+        try:
+            finished = datetime.strptime(record["finished_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if finished < cutoff and not directory.is_symlink() and directory.is_dir():
+            shutil.rmtree(directory)
+            removed += 1
+    return removed
 
 
 def _update_job(state: Path, job_id: str, **changes: object) -> dict[str, object]:
@@ -132,14 +216,84 @@ def _update_job(state: Path, job_id: str, **changes: object) -> dict[str, object
     return checked
 
 
+def _reconcile_jobs(state: Path) -> None:
+    directories, _truncated = _job_directories(state, MAX_JOB_RECORDS)
+    with metadata_lock(state, METADATA_LOCK_TIMEOUT):
+        for directory in directories:
+            path = directory / "job.json"
+            if not path.exists() and not path.is_symlink():
+                continue
+            try:
+                record = read_job(state, directory.name)
+            except ConfigError:
+                continue
+            if record["status"] in {"queued", "running"}:
+                _update_job(
+                    state,
+                    directory.name,
+                    status="failed",
+                    error="dashboard process restarted before the job completed",
+                    finished_at=_now(),
+                )
+
+
+def _process_handler(handler: Callable[[], Mapping[str, object]], connection) -> None:
+    try:
+        connection.send(("ok", dict(handler())))
+    except BaseException as exc:
+        try:
+            connection.send(("error", str(exc)))
+        except Exception:
+            pass
+    finally:
+        connection.close()
+
+
+def _run_with_deadline(handler: Callable[[], Mapping[str, object]], deadline: float) -> dict[str, object]:
+    try:
+        pickle.dumps(handler)
+    except (TypeError, pickle.PicklingError):
+        raise ConfigError("dashboard job handler is not serializable") from None
+    context = multiprocessing.get_context("spawn")
+    parent, child = context.Pipe(duplex=False)
+    process = context.Process(target=_process_handler, args=(handler, child), daemon=True)
+    process.start()
+    child.close()
+    process.join(deadline)
+    try:
+        if process.is_alive():
+            process.terminate()
+            process.join(1)
+            raise TimeoutError(f"job exceeded {deadline:g}s deadline")
+        if parent.poll():
+            status, payload = parent.recv()
+            if status == "ok":
+                return _check_payload(payload, "result", MAX_JOB_RESULT_BYTES)
+            raise RuntimeError(str(payload))
+        raise RuntimeError("job worker exited without a result")
+    finally:
+        parent.close()
+
+
 class JobRunner:
     """Run bounded dashboard jobs outside request-handler threads."""
 
-    def __init__(self, state: Path, *, max_workers: int = 2, max_pending: int = MAX_PENDING_JOBS):
+    def __init__(
+        self,
+        state: Path,
+        *,
+        max_workers: int = 2,
+        max_pending: int = MAX_PENDING_JOBS,
+        job_deadline_seconds: float = JOB_DEADLINE_SECONDS,
+    ):
         if not 1 <= max_workers <= 8 or not 1 <= max_pending <= MAX_PENDING_JOBS:
             raise ValueError("job worker limits are outside the supported range")
+        if not 0 < job_deadline_seconds <= 300:
+            raise ValueError("job deadline is outside the supported range")
         self.state = state
         self.max_pending = max_pending
+        self.job_deadline_seconds = job_deadline_seconds
+        _reconcile_jobs(state)
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="loopkeeper-job")
         self._active = 0
         self._lock = threading.Lock()
@@ -162,7 +316,7 @@ class JobRunner:
     def _run(self, job_id: str, handler: Callable[[], Mapping[str, object]]) -> None:
         try:
             _update_job(self.state, job_id, status="running", started_at=_now())
-            result = _check_payload(handler(), "result", MAX_JOB_RESULT_BYTES)
+            result = _run_with_deadline(handler, self.job_deadline_seconds)
             _update_job(self.state, job_id, status="succeeded", result=result, finished_at=_now())
         except Exception as exc:
             try:
@@ -180,7 +334,7 @@ class JobRunner:
                 self._active -= 1
 
     def shutdown(self, *, wait: bool = True) -> None:
-        self._executor.shutdown(wait=wait)
+        self._executor.shutdown(wait=wait, cancel_futures=not wait)
 
 
-__all__ = ["JobRunner", "create_job", "read_job"]
+__all__ = ["JobRunner", "create_job", "prune_jobs", "read_job"]

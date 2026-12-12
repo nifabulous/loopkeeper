@@ -162,6 +162,8 @@ def test_dashboard_arbitrate_action_is_async_and_pollable(running_server, repo):
         )
         assert status == 200
         record = json.loads(body)
+        if record["status"] == "failed":
+            pytest.fail(record["error"])
         if record["status"] == "succeeded":
             assert record["result"]["decision"] is None
             break
