@@ -165,14 +165,10 @@ def create_job(state: Path, repo_id: str, kind: str, input_data: Mapping[str, ob
     payload = _check_payload(dict(input_data), "input", MAX_JOB_INPUT_BYTES)
     with metadata_lock(state, METADATA_LOCK_TIMEOUT):
         root = ensure_private_dir(_jobs_root(state))
-        _store_usage(state)
+        _count, total_bytes = _store_usage(state)
         for _ in range(100):
             job_id = _new_job_id()
             directory = root / job_id
-            try:
-                directory.mkdir(mode=0o700)
-            except FileExistsError:
-                continue
             now = _now()
             record = {
                 "schema": JOB_SCHEMA,
@@ -187,7 +183,14 @@ def create_job(state: Path, repo_id: str, kind: str, input_data: Mapping[str, ob
                 "started_at": None,
                 "finished_at": None,
             }
-            atomic_write_text(directory / "job.json", dump_json(record))
+            encoded = dump_json(record)
+            if total_bytes + len(encoded.encode("utf-8")) > MAX_JOB_STORE_BYTES:
+                raise ConfigError("job store quota is full; remove completed jobs before retrying")
+            try:
+                directory.mkdir(mode=0o700)
+            except FileExistsError:
+                continue
+            atomic_write_text(directory / "job.json", encoded)
             return record
     raise ConfigError("could not allocate a dashboard job ID")
 

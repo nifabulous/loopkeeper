@@ -103,6 +103,14 @@ def test_job_runner_enforces_deadline_and_store_quota(repo, isolated_env, tmp_pa
     with pytest.raises(Exception, match="quota"):
         create_job(quota_state, "0123456789abcdef", "arbitrate", {})
 
+    byte_state = tmp_path / "byte-state"
+    first = create_job(byte_state, "0123456789abcdef", "arbitrate", {})
+    size = (byte_state / "jobs" / first["job_id"] / "job.json").stat().st_size
+    monkeypatch.setattr(jobs, "MAX_JOB_RECORDS", 256)
+    monkeypatch.setattr(jobs, "MAX_JOB_STORE_BYTES", size + 1)
+    with pytest.raises(Exception, match="quota"):
+        create_job(byte_state, "0123456789abcdef", "arbitrate", {})
+
 
 def test_prune_jobs_removes_only_old_terminal_records(repo, isolated_env, tmp_path):
     import loopkeeper.local.ui.jobs as jobs
