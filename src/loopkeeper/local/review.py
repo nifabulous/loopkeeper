@@ -47,6 +47,7 @@ _EXPECTED_ERRORS = (ConfigError, ManifestError, TrustError, SecurityError, Trans
 
 def add_local_review_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--repo", default=None, help="path inside the repository (default: current directory)")
+    parser.add_argument("--remote", default=None, help="remote whose tracking branch is the push target")
     parser.add_argument("--base", default=None, help="base ref (default: origin/main, origin/master, main, master, as full ref names)")
     parser.add_argument("--head", default="HEAD", help="revision to review (default: HEAD)")
     mode = parser.add_mutually_exclusive_group()
@@ -221,7 +222,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
     )
     local = resolve_local_settings(_flags(args), env, config_file(env), info.root)
     known_secrets.append(local.api_key)  # every later error, stderr included, is redacted with it
-    base = resolve_base(info.root, args.base, args.head)
+    base = resolve_base(info.root, args.base, args.head, args.remote)
     if args.dry_run:
         return _dry_run(args, info, base, key_path, local, state)
 
@@ -233,12 +234,12 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
         )
     config = config_record(local.model, local.settings)  # before any run directory exists: a bad URL port fails here
     require_posix_locking()
-    register(state, info)  # metadata lock, taken before the review lock (spec 5.3, 5.6a)
     key = load_trust_key(key_path, create=True, repair_mode=True)
     assert key is not None
     model_config = ModelConfiguration(model=local.model, settings=local.settings, api_key=local.api_key)
 
     with review_lock(state, info.repo_id, args.lock_timeout):
+        register(state, info)  # review lock first, then the short metadata write
         run_id, run_dir = create_run_dir(state, info.repo_id)
         record: dict[str, object] = {
             "schema": RUN_SCHEMA,

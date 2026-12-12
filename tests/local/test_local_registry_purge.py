@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import pytest
+
 from loopkeeper.cli import main
-from loopkeeper.local.registry import load_registry
+from loopkeeper.errors import ConfigError
+from loopkeeper.local.locks import review_lock
+from loopkeeper.local.registry import load_registry, remove_repo
 from loopkeeper.local.runs import create_run_dir
 
 
@@ -90,3 +94,18 @@ def test_remove_purge_rolls_back_state_rename_when_registry_write_fails(
     assert repo_id in load_registry(state)
     assert (state / "repos" / repo_id).exists()
     assert list((state / "repos").glob(f".{repo_id}.purge.*")) == []
+
+
+def test_remove_purge_waits_for_an_active_review_lock(repo, isolated_env, tmp_path, monkeypatch, capsys):
+    state = tmp_path / "state"
+    monkeypatch.setenv("LOOPKEEPER_STATE_DIR", str(state))
+    assert main(["repos", "add", "--repo", str(repo)]) == 0
+    repo_id = capsys.readouterr().out.split()[0]
+    create_run_dir(state, repo_id)
+
+    with review_lock(state, repo_id, timeout=1):
+        with pytest.raises(ConfigError, match="review lock is busy"):
+            remove_repo(state, repo_id, purge=True, lock_timeout=0)
+
+    assert repo_id in load_registry(state)
+    assert (state / "repos" / repo_id).exists()

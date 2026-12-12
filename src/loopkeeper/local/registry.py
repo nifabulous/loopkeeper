@@ -11,13 +11,14 @@ import secrets
 import shutil
 import sys
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from ..errors import ConfigError, TrustError
 from .git import run_git
-from .locks import metadata_lock
+from .locks import METADATA_LOCK_TIMEOUT, metadata_lock, review_lock
 from .paths import atomic_write_text, dump_json, load_json_strict, reject_inside_work_tree, state_dir
 from .runs import RUN_ID_RE
 
@@ -161,7 +162,12 @@ def _run_count(path: Path) -> int:
 
 
 def remove_repo(
-    state: Path, repo_id: str, *, purge: bool, before_purge: Callable[[int], None] | None = None
+    state: Path,
+    repo_id: str,
+    *,
+    purge: bool,
+    before_purge: Callable[[int], None] | None = None,
+    lock_timeout: float = METADATA_LOCK_TIMEOUT,
 ) -> RemoveResult:
     """Unregister a repository, optionally deleting its private state.
 
@@ -170,28 +176,30 @@ def remove_repo(
     tombstone. A registry write failure restores the original directory.
     """
     path = _repo_state_path(state, repo_id)
-    with metadata_lock(state):
-        repos = load_registry(state)
-        if repo_id not in repos:
-            return RemoveResult(repo_id, False, False, path, 0)
-        tombstone: Path | None = None
-        run_count = _run_count(path) if purge and path.exists() else 0
-        if purge and before_purge is not None:
-            before_purge(run_count)
-        if purge and path.exists():
-            root = path.parent
-            tombstone = _purge_tombstone(root, repo_id)
-            os.replace(path, tombstone)
-        del repos[repo_id]
-        try:
-            _save_registry(state, repos)
-        except BaseException:
+    review_guard = review_lock(state, repo_id, lock_timeout) if purge else nullcontext()
+    with review_guard:
+        with metadata_lock(state):
+            repos = load_registry(state)
+            if repo_id not in repos:
+                return RemoveResult(repo_id, False, False, path, 0)
+            tombstone: Path | None = None
+            run_count = _run_count(path) if purge and path.exists() else 0
+            if purge and before_purge is not None:
+                before_purge(run_count)
+            if purge and path.exists():
+                root = path.parent
+                tombstone = _purge_tombstone(root, repo_id)
+                os.replace(path, tombstone)
+            del repos[repo_id]
+            try:
+                _save_registry(state, repos)
+            except BaseException:
+                if tombstone is not None:
+                    os.replace(tombstone, path)
+                raise
             if tombstone is not None:
-                os.replace(tombstone, path)
-            raise
-        if tombstone is not None:
-            shutil.rmtree(tombstone)
-        return RemoveResult(repo_id, True, purge, path, run_count)
+                shutil.rmtree(tombstone)
+            return RemoveResult(repo_id, True, purge, path, run_count)
 
 
 def add_repos_arguments(parser: argparse.ArgumentParser) -> None:

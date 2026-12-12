@@ -84,6 +84,9 @@ Install the released package in the consumer environment, then run
 `loopkeeper init` and commit the starter policy and context files yourself.
 `loopkeeper local-review` records reviews outside the work tree, and the
 installed pre-push hook checks every pushed ref. A failed gate exits `5`.
+When the push target is not `origin`, pass the same target explicitly, for
+example `loopkeeper local-review --remote upstream`, so the hand-run review
+uses the hook's target base.
 
 Finding annotations are intentionally separate from review authority. To record
 one, select a finding from a completed run:

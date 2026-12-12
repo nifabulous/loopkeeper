@@ -189,7 +189,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stale local `main` no longer pulls merged work into the review, a ref named
   `origin/main` cannot shadow the base, and the pre-push hook can reuse a hand
   review. Manual reviews and the hook now share the remote-aware closest-base
-  resolver, including fork `upstream` tracking branches.
+  resolver, including fork `upstream` tracking branches. Pass
+  `local-review --remote NAME` when the push target is not `origin`.
+- Repository purge now takes the per-repository review lock before renaming
+  state, so it cannot delete a review that is still writing its run record.
 - Hook setup detection now tokenizes shell commands before looking for the
   Loopkeeper invocation, so separators or `then` inside quoted strings do not
   count as a working pre-push gate.
