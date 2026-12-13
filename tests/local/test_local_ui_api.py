@@ -505,7 +505,7 @@ def test_review_action_queues_a_dashboard_review_job(repo, isolated_env, tmp_pat
     status, result = dispatch_post(
         state,
         f"/api/v1/repos/{info.repo_id}/actions/review",
-        json.dumps({"branch": "feature"}).encode("utf-8"),
+        json.dumps({"branch": "feature", "request_id": "review-request-1"}).encode("utf-8"),
         job_runner=runner,
     )
     assert status == 202
@@ -513,6 +513,7 @@ def test_review_action_queues_a_dashboard_review_job(repo, isolated_env, tmp_pat
     assert runner.call is not None
     assert runner.call[0][1] == "review"
     assert runner.call[0][2] == {"branch": "feature"}
+    assert runner.call[1]["request_id"] == "review-request-1"
 
 
 def test_review_action_records_a_fresh_committed_run(repo, isolated_env, tmp_path, monkeypatch, model_env, fake_model):

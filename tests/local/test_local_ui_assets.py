@@ -14,6 +14,8 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     css = (ROOT / "app.css").read_text(encoding="utf-8")
 
     assert '<main id="app"' in index
+    assert 'id="announcer"' in index
+    assert 'aria-live="polite"' in index
     assert '<link rel="stylesheet" href="/app.css">' in index
     for label in ("Workspace", "Guide"):
         assert label in index
@@ -32,6 +34,15 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert "capabilities" in app
     assert "method: 'POST'" in app
     assert "waitForJob" in app
+    assert "JOB_TRACKING_LIMIT_MS" in app
+    assert "Check status" in app
+    assert "Recover submission" in app
+    assert "request_id" in app
+    assert "sessionStorage" in app
+    assert "activeJobs" in app
+    assert "Job status is not confirmed" in app
+    assert "Last recorded gate" in app
+    assert "Findings from latest review" in app
     assert "Run researcher" in app
     assert "Run triage" in app
     assert "Copy Claude prompt" in app
