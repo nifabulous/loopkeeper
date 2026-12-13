@@ -22,12 +22,13 @@
         <span id="ready-label">Connecting</span>
       </div>
     </header>
-    <main id="app" class="app-shell" aria-live="polite">
+    <main id="app" class="app-shell">
       <section class="loading-state" aria-busy="true">
         <span class="spinner" aria-hidden="true"></span>
         <p>Loading your local workspace</p>
       </section>
     </main>
+    <div id="announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
     <footer class="footer">
       <span>Local dashboard</span>
       <span>Loopback only</span>

@@ -6,6 +6,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The dashboard review action now sits with the change context, refreshes
+  authoritative evidence after completion, labels the gate as a last recorded
+  outcome, and keeps durable jobs recoverable when browser tracking is
+  interrupted.
+
 ## [0.5.0] - 2026-12-13
 
 ### Added

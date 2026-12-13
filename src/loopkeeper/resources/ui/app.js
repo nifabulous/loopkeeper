@@ -4,7 +4,11 @@
   const token = window.location.hash.slice(1);
   let csrf = '';
   let renderSequence = 0;
+  const JOB_TRACKING_LIMIT_MS = 15 * 60 * 1000;
+  const JOB_POLL_DELAYS_MS = [500, 1000, 2000, 5000];
+  const activeJobs = new Map();
   const app = document.getElementById('app');
+  const announcer = document.getElementById('announcer');
   const readyIndicator = document.getElementById('ready-indicator');
   const readyLabel = document.getElementById('ready-label');
 
@@ -60,18 +64,52 @@
     const response = await request(path);
     let payload = {};
     try { payload = await response.json(); } catch (_error) { payload = {}; }
-    if (!response.ok) throw new Error(payload.error || `Dashboard request failed (${response.status})`);
+    if (!response.ok) {
+      const error = new Error(payload.error || `Dashboard request failed (${response.status})`);
+      error.status = response.status;
+      throw error;
+    }
     return payload;
   };
 
-  const waitForJob = async (jobId) => {
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const job = await requestJson(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
+  const announce = (message) => {
+    if (announcer) announcer.textContent = message;
+  };
+
+  const trackingError = (message, jobId) => {
+    const error = new Error(message);
+    error.code = 'tracking-interrupted';
+    error.jobId = jobId;
+    return error;
+  };
+
+  const waitForJob = async (jobId, onStatus = null) => {
+    const deadline = Date.now() + JOB_TRACKING_LIMIT_MS;
+    let lastStatus = '';
+    let delayIndex = 0;
+    while (Date.now() < deadline) {
+      let job;
+      try {
+        job = await requestJson(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
+      } catch (error) {
+        if (error && error.status === 404) {
+          throw trackingError('Job status could not be recovered; it may have been pruned. Refresh current evidence before retrying.', jobId);
+        }
+        throw trackingError('Connection lost. Job status is not confirmed; it may still be running. Check status to reconnect.', jobId);
+      }
       if (job.status === 'succeeded') return job;
       if (job.status === 'failed') throw new Error(value(job.error, 'Dashboard job failed'));
-      await new Promise((resolve) => window.setTimeout(resolve, 200));
+      if (job.status !== lastStatus) {
+        lastStatus = job.status;
+        if (onStatus) onStatus(job.status);
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      const delay = Math.min(JOB_POLL_DELAYS_MS[Math.min(delayIndex, JOB_POLL_DELAYS_MS.length - 1)], remaining);
+      await new Promise((resolve) => window.setTimeout(resolve, document.hidden ? Math.max(delay, 5000) : delay));
+      delayIndex += 1;
     }
-    throw new Error('Dashboard job timed out');
+    throw trackingError('Job status is not confirmed; it may still be running. Check status to reconnect.', jobId);
   };
 
   const formField = (labelText, input) => {
@@ -109,10 +147,68 @@
     if (result.valid === false) target.append(notice(`The model output was not a valid triage trailer: ${value(result.diagnostic)}`));
   };
 
-  const runAction = async (path, payload, button, target, label) => {
+  const runAction = async (path, payload, button, target, label, onComplete = null, jobKey = null) => {
+    let pendingJobId = jobKey ? activeJobs.get(jobKey) : null;
+    let trackingPending = Boolean(pendingJobId);
+
+    const finish = async (job) => {
+      if (jobKey) activeJobs.delete(jobKey);
+      if (onComplete) await onComplete(job.result || {});
+      else actionResult(target, job.result || {});
+      announce(`${label} completed.`);
+    };
+
+    const track = async (jobId) => {
+      const job = await waitForJob(jobId, (status) => announce(`${label} ${value(status)}.`));
+      await finish(job);
+    };
+
+    const showTrackingNotice = (error) => {
+      trackingPending = true;
+      const checkButton = element('button', 'button-secondary', 'Check status');
+      checkButton.type = 'button';
+      const checkStatus = async () => {
+        checkButton.disabled = true;
+        target.replaceChildren(notice('Checking job status…'));
+        announce(`${label} status check started.`);
+        try {
+          await track(pendingJobId);
+          trackingPending = false;
+        } catch (checkError) {
+          if (checkError && checkError.code === 'tracking-interrupted') {
+            showTrackingNotice(checkError);
+            return;
+          }
+          trackingPending = false;
+          if (jobKey) activeJobs.delete(jobKey);
+          target.replaceChildren(notice(value(checkError && checkError.message, `${label} failed`), 'error-box'));
+          announce(value(checkError && checkError.message, `${label} failed`));
+        } finally {
+          if (!trackingPending) button.disabled = false;
+        }
+      };
+      checkButton.addEventListener('click', checkStatus);
+      target.replaceChildren(notice(value(error && error.message, 'Job status is not confirmed; it may still be running.')), checkButton);
+      announce(value(error && error.message, 'Job status is not confirmed; it may still be running.'));
+    };
+
     button.disabled = true;
-    target.replaceChildren(notice(`${label} is running…`));
+    target.replaceChildren(notice(pendingJobId ? `${label} is already running…` : `${label} is running…`));
+    announce(pendingJobId ? `${label} is already running.` : `${label} started.`);
     try {
+      if (pendingJobId) {
+        try {
+          await track(pendingJobId);
+          trackingPending = false;
+        } catch (error) {
+          if (error && error.code === 'tracking-interrupted') {
+            showTrackingNotice(error);
+            return;
+          }
+          throw error;
+        }
+        return;
+      }
       const response = await request(path, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
@@ -120,13 +216,35 @@
       });
       let data = {};
       try { data = await response.json(); } catch (_ignored) { data = {}; }
-      if (!response.ok) throw new Error(data.error || `${label} failed (${response.status})`);
-      const job = response.status === 202 && data.job ? await waitForJob(data.job.job_id) : {result: data};
-      actionResult(target, job.result || {});
+      if (!response.ok) {
+        const error = new Error(data.error || `${label} failed (${response.status})`);
+        error.status = response.status;
+        throw error;
+      }
+      if (response.status === 202 && data.job) {
+        pendingJobId = data.job.job_id;
+        if (jobKey) activeJobs.set(jobKey, pendingJobId);
+        trackingPending = true;
+        try {
+          await track(pendingJobId);
+          trackingPending = false;
+        } catch (error) {
+          if (error && error.code === 'tracking-interrupted') {
+            showTrackingNotice(error);
+            return;
+          }
+          throw error;
+        }
+      } else {
+        await finish({result: data});
+      }
     } catch (error) {
+      trackingPending = false;
+      if (jobKey) activeJobs.delete(jobKey);
       target.replaceChildren(notice(value(error && error.message, `${label} failed`), 'error-box'));
+      announce(value(error && error.message, `${label} failed`));
     } finally {
-      button.disabled = false;
+      if (!trackingPending) button.disabled = false;
     }
   };
 
@@ -357,17 +475,46 @@
     app.append(backAction('Back to branches', `screen=branches&repo=${encodeURIComponent(routeState.repo)}`));
     app.append(element('p', 'repo-path', `${value(repo.slug)} / ${shortSha(assurance.head_sha)}`));
     if (assurance.status === 'unavailable') app.append(notice(value(assurance.reason)));
+    const reviewHeader = element('div', 'heading-actions section-spacer');
+    const reviewJobKey = `review:${routeState.repo}:${routeState.branch}`;
+    const pendingReviewJob = activeJobs.get(reviewJobKey);
+    const reviewButton = element(
+      'button',
+      'button',
+      pendingReviewJob
+        ? 'Review running'
+        : assurance.freshness === 'missing' ? 'Run review' : assurance.freshness === 'current' ? 'Re-run review' : 'Review current commit'
+    );
+    reviewButton.type = 'button';
+    if (pendingReviewJob) reviewButton.disabled = true;
+    const reviewOutput = element('div', 'action-result action-result-inline');
+    const startReview = () => {
+      runAction(
+        `/api/v1/repos/${encodeURIComponent(routeState.repo)}/actions/review`,
+        {branch: routeState.branch},
+        reviewButton,
+        reviewOutput,
+        'Review',
+        async () => { await render(); },
+        reviewJobKey
+      );
+    };
+    reviewButton.addEventListener('click', startReview);
+    if (pendingReviewJob) window.setTimeout(startReview, 0);
+    reviewHeader.append(reviewButton, reviewOutput);
+    app.append(reviewHeader);
     const metrics = element('div', 'metric-grid');
     metrics.append(
       metric('Freshness', assurance.freshness || assurance.status || 'not available', kindFor(assurance.freshness)),
       metric('Protection', assurance.gate && assurance.gate.protection, kindFor(assurance.gate && assurance.gate.protection)),
-      metric('Gate', assurance.gate && assurance.gate.status, kindFor(assurance.gate && assurance.gate.status)),
+      metric('Last recorded gate', assurance.gate && assurance.gate.status, kindFor(assurance.gate && assurance.gate.status)),
       metric('Arbiter', assurance.arbiter ? assurance.arbiter.recommendation : 'No decision', assurance.arbiter ? kindFor(assurance.arbiter.recommendation) : 'neutral')
     );
     app.append(metrics);
+    app.append(element('p', 'meta', 'The last recorded gate outcome is not a preview of a future push.'));
     const columns = element('div', 'card-grid');
     const findingsCard = card();
-    findingsCard.append(element('h2', '', 'Findings'));
+    findingsCard.append(element('h2', '', 'Findings from latest review'));
     const findings = array(assurance.findings);
     if (!findings.length) {
       findingsCard.append(notice('No findings are present in the latest review.', 'empty-state'));
@@ -476,19 +623,6 @@
     app.append(analysis);
     const actions = element('div', 'heading-actions section-spacer');
     actions.append(linkFor('Open setup', `screen=setup&repo=${encodeURIComponent(routeState.repo)}`, 'button-secondary'));
-    const reviewButton = element('button', 'button-secondary', 'Re-run review');
-    reviewButton.type = 'button';
-    const reviewOutput = element('div', 'action-result action-result-inline');
-    reviewButton.addEventListener('click', () => {
-      runAction(
-        `/api/v1/repos/${encodeURIComponent(routeState.repo)}/actions/review`,
-        {branch: routeState.branch},
-        reviewButton,
-        reviewOutput,
-        'Review'
-      );
-    });
-    actions.append(reviewButton, reviewOutput);
     const arbitrate = element('button', 'button-secondary', 'Run arbiter');
     arbitrate.type = 'button';
     arbitrate.addEventListener('click', async () => {
