@@ -14,6 +14,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   registered repository has a GitHub slug and an authenticated `gh` CLI. Missing
   or unavailable hosted access is reported explicitly and local branches remain
   available.
+- Hosted pull-request detail now supports read-only review/check history from
+  GitHub or Azure DevOps when the matching CLI is installed and authenticated.
 
 - New local review records capture bounded provider token usage when the model
   returns it, and the dashboard shows input, output and total tokens per run.

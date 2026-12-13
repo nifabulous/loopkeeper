@@ -69,6 +69,16 @@ def test_hosted_pull_route_reports_readonly_availability(repo, isolated_env, tmp
     assert pulls["pulls"] == []
 
 
+def test_hosted_pull_detail_route_reports_readonly_availability(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+
+    status, detail = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/pulls/12")
+    assert status == 200
+    assert detail["status"] == "unavailable"
+    assert detail["pull"] is None
+
+
 def test_run_lookup_and_guide_are_bounded_and_unknown_routes_are_not_found(repo, isolated_env, tmp_path):
     state = tmp_path / "state"
     info = _registered(repo, state)
