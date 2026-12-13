@@ -7,6 +7,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -31,6 +33,58 @@ def _entry(state: Path, repo_id: str) -> tuple[dict[str, str], Path]:
     root = resolve_repo(Path(entry["path"])).root
     reject_inside_work_tree(state, root, "state directory")
     return entry, root
+
+
+def _run_bounded(command: list[str], root: Path, env: Mapping[str, str]) -> tuple[int, bytes, bool, bool]:
+    """Run a command while retaining at most ``MAX_RAW_BYTES + 1`` stdout bytes."""
+    process = subprocess.Popen(
+        command,
+        cwd=root,
+        env=dict(env),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    output = bytearray()
+    overflow = threading.Event()
+
+    def drain() -> None:
+        assert process.stdout is not None
+        while True:
+            chunk = process.stdout.read(64 * 1024)
+            if not chunk:
+                return
+            if len(output) <= MAX_RAW_BYTES:
+                output.extend(chunk[: MAX_RAW_BYTES + 1 - len(output)])
+            if len(output) > MAX_RAW_BYTES:
+                overflow.set()
+
+    reader = threading.Thread(target=drain, name="loopkeeper-gh-output", daemon=True)
+    reader.start()
+    deadline = time.monotonic() + COMMAND_TIMEOUT_SECONDS
+    timed_out = False
+    try:
+        while reader.is_alive():
+            if overflow.is_set():
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            time.sleep(0.01)
+        if overflow.is_set() or timed_out:
+            process.terminate()
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=1)
+        else:
+            process.wait(timeout=max(0.0, deadline - time.monotonic()))
+    finally:
+        reader.join(timeout=1)
+        if process.stdout is not None:
+            process.stdout.close()
+    return process.returncode, bytes(output), overflow.is_set(), timed_out
 
 
 def pulls_view(state: Path, repo_id: str, *, env: Mapping[str, str] | None = None) -> dict[str, object]:
@@ -59,26 +113,19 @@ def pulls_view(state: Path, repo_id: str, *, env: Mapping[str, str] | None = Non
         "number,title,headRefName,baseRefName,headRefOid,url",
     ]
     try:
-        completed = subprocess.run(
-            command,
-            cwd=root,
-            env=dict(os.environ if env is None else env),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=COMMAND_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        returncode, stdout, overflow, timed_out = _run_bounded(command, root, os.environ if env is None else env)
+    except OSError as exc:
         return _unavailable(f"GitHub PR lookup failed: {exc}")
-    if completed.returncode != 0:
-        return _unavailable(f"GitHub PR lookup failed (gh exited {completed.returncode})")
-    if len(completed.stdout) > MAX_RAW_BYTES:
+    if timed_out:
+        return _unavailable("GitHub PR lookup exceeded the dashboard deadline")
+    if overflow or len(stdout) > MAX_RAW_BYTES:
         return _unavailable("GitHub PR response exceeded the dashboard limit")
     try:
-        raw = json.loads(completed.stdout.decode("utf-8"))
+        raw = json.loads(stdout.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return _unavailable("GitHub PR response was not valid JSON")
+    if returncode != 0:
+        return _unavailable(f"GitHub PR lookup failed (gh exited {returncode})")
     if not isinstance(raw, list) or len(raw) > MAX_PULLS:
         return _unavailable("GitHub PR response had an invalid shape")
     pulls: list[dict[str, object]] = []
