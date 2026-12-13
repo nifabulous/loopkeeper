@@ -12,6 +12,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   authoritative evidence after completion, labels the gate as a last recorded
   outcome, and keeps durable jobs recoverable when browser tracking or the
   submission response is interrupted.
+- The dashboard now uses a responsive Signal Workbench foundation with a
+  repository rail, light/dark/auto themes, review-freshness signal panels,
+  searchable branch tables, and scoped attention summaries.
 
 ## [0.5.0] - 2026-12-13
 

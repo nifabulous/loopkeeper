@@ -7,32 +7,54 @@
     <link rel="stylesheet" href="/app.css">
   </head>
   <body>
-    <header class="topbar">
-      <a class="brand" href="?screen=workspace" aria-label="Loopkeeper workspace">
-        <span class="brand-mark" aria-hidden="true">L</span>
-        <span>Loopkeeper</span>
-        <span class="sr-only">Loopkeeper dashboard</span>
-      </a>
-      <nav class="primary-nav" aria-label="Primary navigation">
-        <a href="?screen=workspace" data-screen="workspace">Workspace</a>
-        <a href="?screen=guide" data-screen="guide">Guide</a>
-      </nav>
-      <div class="ready-indicator" id="ready-indicator" data-state="connecting">
-        <span class="ready-dot" aria-hidden="true"></span>
-        <span id="ready-label">Connecting</span>
+    <div class="dashboard-layout">
+      <aside class="rail" aria-label="Dashboard navigation">
+        <a class="brand" href="?screen=workspace" aria-label="Loopkeeper workspace">
+          <span class="brand-mark" aria-hidden="true">↻</span>
+          <span>Loopkeeper</span>
+        </a>
+        <nav class="primary-nav" aria-label="Primary navigation">
+          <a href="?screen=workspace" data-screen="workspace" data-nav="overview"><span class="nav-icon" aria-hidden="true">⌘</span>Overview</a>
+          <a href="?screen=workspace&focus=changes" data-screen="workspace" data-nav="changes"><span class="nav-icon" aria-hidden="true">⌘</span>Changes</a>
+          <a href="?screen=workspace&focus=repositories" data-screen="workspace" data-nav="repositories"><span class="nav-icon" aria-hidden="true">▣</span>Repositories</a>
+          <a href="?screen=guide" data-screen="guide" data-nav="guide"><span class="nav-icon" aria-hidden="true">?</span>Guide</a>
+        </nav>
+        <div class="rail-section-label">Repositories</div>
+        <nav id="repo-nav" class="repo-nav" aria-label="Registered repositories"></nav>
+        <div class="rail-bottom">
+          <div class="local-box">
+            <div class="connection-line"><span class="ready-dot" aria-hidden="true"></span><span>Local workspace</span></div>
+            <strong>Loopkeeper dashboard</strong>
+            <span class="meta">Loopback only · no remote assets</span>
+          </div>
+          <div class="theme-switch" aria-label="Theme">
+            <button type="button" data-theme="light" aria-pressed="false">☼ Light</button>
+            <button type="button" data-theme="dark" aria-pressed="false">☾ Dark</button>
+            <button type="button" data-theme="auto" aria-pressed="true">Auto</button>
+          </div>
+        </div>
+      </aside>
+      <div class="dashboard-main">
+        <header class="app-topbar">
+          <div class="breadcrumb"><span>Workspace</span><span aria-hidden="true">/</span><strong id="crumb-label">Overview</strong></div>
+          <div class="ready-indicator" id="ready-indicator" data-state="connecting">
+            <span class="ready-dot" aria-hidden="true"></span>
+            <span id="ready-label">Connecting</span>
+          </div>
+        </header>
+        <main id="app" class="app-shell">
+          <section class="loading-state" aria-busy="true">
+            <span class="spinner" aria-hidden="true"></span>
+            <p>Loading your local workspace</p>
+          </section>
+        </main>
+        <div id="announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+        <footer class="footer">
+          <span>Local dashboard · Loopkeeper</span>
+          <span>Loopback only</span>
+        </footer>
       </div>
-    </header>
-    <main id="app" class="app-shell">
-      <section class="loading-state" aria-busy="true">
-        <span class="spinner" aria-hidden="true"></span>
-        <p>Loading your local workspace</p>
-      </section>
-    </main>
-    <div id="announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-    <footer class="footer">
-      <span>Local dashboard</span>
-      <span>Loopback only</span>
-    </footer>
+    </div>
     <script src="/app.js" defer></script>
   </body>
 </html>
