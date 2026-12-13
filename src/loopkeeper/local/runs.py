@@ -19,8 +19,8 @@ from .paths import atomic_write_text, dump_json, ensure_private_dir, load_json_s
 
 # Run record versions this Loopkeeper reads. Version 1 records have no ``config``; versions 2 and 3
 # remain readable so intent-aware reviews never strand existing evidence.
-RUN_SCHEMA = 3
-SUPPORTED_RUN_SCHEMAS = (1, 2, 3)
+RUN_SCHEMA = 4
+SUPPORTED_RUN_SCHEMAS = (1, 2, 3, 4)
 # A run that failed after the model replied: unlike "error", it may hide a review
 # that found problems, so it is never passed over (spec 7.7).
 STATUS_ERROR_AFTER_REPLY = "error-after-reply"
@@ -53,9 +53,11 @@ RUN_FIELDS = (
 # Version 2 adds the effective review configuration and its fingerprint (``config_identity``).
 RUN_FIELDS_V2 = (*RUN_FIELDS, "config")
 RUN_FIELDS_V3 = RUN_FIELDS_V2
+RUN_FIELDS_V4 = (*RUN_FIELDS_V3, "usage")
 TRIGGERS = ("cli", "hook", "dashboard")
 MODES = ("branch", "staged", "committed")
 MAX_ERROR_BYTES = 512
+MAX_USAGE_TOKENS = 1_000_000_000
 DEFAULT_PRUNE_OLDER_THAN_DAYS = 30
 DEFAULT_PRUNE_KEEP = 1
 MAX_PRUNE_OLDER_THAN_DAYS = 36_500
@@ -127,7 +129,27 @@ def run_fields(schema: object) -> tuple[str, ...]:
         return RUN_FIELDS_V2
     if schema == 3:
         return RUN_FIELDS_V3
+    if schema == 4:
+        return RUN_FIELDS_V4
     raise ValueError(f"run record version {schema!r} is not one of {SUPPORTED_RUN_SCHEMAS}")
+
+
+def _validate_usage(value: object, path: Path) -> None:
+    if value is None:
+        return
+    if not isinstance(value, dict) or set(value) != {"input_tokens", "output_tokens", "total_tokens"}:
+        raise ConfigError(f"run record is corrupt (usage): {path}")
+    for key in ("input_tokens", "output_tokens", "total_tokens"):
+        token_count = value[key]
+        if (
+            not isinstance(token_count, int)
+            or isinstance(token_count, bool)
+            or token_count < 0
+            or token_count > MAX_USAGE_TOKENS
+        ):
+            raise ConfigError(f"run record is corrupt (usage {key}): {path}")
+    if value["total_tokens"] < max(value["input_tokens"], value["output_tokens"]):
+        raise ConfigError(f"run record is corrupt (usage total_tokens): {path}")
 
 
 def write_run_record(run_dir: Path, record: Mapping[str, object]) -> None:
@@ -140,10 +162,12 @@ def write_run_record(run_dir: Path, record: Mapping[str, object]) -> None:
     extra = sorted(set(record) - set(expected))
     if missing or extra:
         raise ValueError(f"run record fields wrong: missing {missing}, unexpected {extra}")
-    if record["schema"] in (2, 3):  # never write a record that read_run_record would call corrupt
+    if record["schema"] in (2, 3, 4):  # never write a record that read_run_record would call corrupt
         from .config_identity import check_config_record
 
         check_config_record(record["config"])
+    if record["schema"] == 4:
+        _validate_usage(record["usage"], run_dir / "run.json")
     atomic_write_text(run_dir / "run.json", dump_json(dict(record)))
 
 
@@ -159,13 +183,15 @@ def read_run_record(path: Path) -> dict[str, object]:
         )
     if type(schema) is not int or set(data) != set(run_fields(schema)):  # noqa: E721
         raise ConfigError(f"run record is corrupt (unexpected fields or schema): {path}")
-    if schema in (2, 3):
+    if schema in (2, 3, 4):
         from .config_identity import check_config_record
 
         try:
             check_config_record(data["config"])
         except ValueError as exc:
             raise ConfigError(f"run record is corrupt ({exc}): {path}") from None
+    if schema == 4:
+        _validate_usage(data["usage"], path)
     return data
 
 

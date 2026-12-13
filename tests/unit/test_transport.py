@@ -37,6 +37,44 @@ def test_chat_payload_has_no_unsupported_store_flag():
     assert "store" not in payload
 
 
+def test_transport_extracts_bounded_token_usage_from_responses_and_chat(recording_opener):
+    class UsageOpener:
+        def __init__(self, body):
+            self.body = body
+
+        def __call__(self, request, timeout=None):
+            class Response(io.BytesIO):
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+            return Response(json.dumps(self.body).encode("utf-8"))
+
+    request = ModelRequest("policy", "input", "example-model", "none", 100, 400)
+    config = TransportConfig("responses", "https://api.example.com/v1/responses", "key", 10, 9999999999)
+    response = request_model(
+        request,
+        config,
+        opener=UsageOpener({"output_text": "bounded result", "usage": {"input_tokens": 12, "output_tokens": 7, "total_tokens": 19}}),
+    )
+    assert response.usage == {"input_tokens": 12, "output_tokens": 7, "total_tokens": 19}
+
+    chat_config = TransportConfig("chat", "https://api.example.com/v1/chat/completions", "key", 10, 9999999999)
+    chat_response = request_model(
+        request,
+        chat_config,
+        opener=UsageOpener(
+            {
+                "choices": [{"message": {"content": "bounded result"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 7, "total_tokens": 19},
+            }
+        ),
+    )
+    assert chat_response.usage == {"input_tokens": 12, "output_tokens": 7, "total_tokens": 19}
+
+
 def test_empty_api_base_url_uses_the_wire_style_default():
     assert resolve_api_url("responses", "") == "https://api.openai.com/v1/responses"
     assert resolve_api_url("chat", "") == "https://api.openai.com/v1/chat/completions"

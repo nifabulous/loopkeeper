@@ -316,6 +316,10 @@
         detail.append(pillFor(run.status, kindFor(run.status)), element('span', 'muted', ` ${value(run.finished_at)}`));
         row.append(detail);
         stack.append(row);
+        if (run.usage) {
+          const usage = run.usage;
+          stack.append(dataRow('Tokens', `${value(usage.input_tokens)} in / ${value(usage.output_tokens)} out / ${value(usage.total_tokens)} total`));
+        }
       });
       historyCard.append(stack);
     }
