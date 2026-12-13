@@ -24,8 +24,9 @@ from ...errors import ConfigError
 from ..locks import METADATA_LOCK_TIMEOUT, metadata_lock
 from ..paths import atomic_write_text, dump_json, ensure_private_dir, load_json_strict
 
-JOB_SCHEMA = 1
+JOB_SCHEMA = 2
 JOB_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 JOB_KINDS = {"arbitrate", "triage", "agent", "review"}
 JOB_STATUSES = {"queued", "running", "succeeded", "failed"}
 MAX_JOB_INPUT_BYTES = 64 * 1024
@@ -37,7 +38,7 @@ MAX_PENDING_JOBS = 8
 JOB_DEADLINE_SECONDS = 30.0
 MAX_JOB_DEADLINE_SECONDS = 900.0
 JOB_RETENTION_SECONDS = 7 * 24 * 60 * 60
-_JOB_FIELDS = frozenset(
+_JOB_FIELDS_V1 = frozenset(
     {
         "schema",
         "job_id",
@@ -52,6 +53,7 @@ _JOB_FIELDS = frozenset(
         "finished_at",
     }
 )
+_JOB_FIELDS = _JOB_FIELDS_V1 | {"request_id"}
 
 
 def _jobs_root(state: Path) -> Path:
@@ -88,11 +90,31 @@ def _check_payload(value: object, label: str, max_bytes: int) -> dict[str, objec
     return dict(value)
 
 
+def _validate_request_id(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or REQUEST_ID_RE.fullmatch(value) is None:
+        raise ConfigError("job request_id is invalid")
+    return value
+
+
+def validate_request_id(value: object) -> str | None:
+    """Validate an idempotency key supplied by a dashboard client."""
+    return _validate_request_id(value)
+
+
 def _validate_record(record: object, path: Path) -> dict[str, object]:
-    if not isinstance(record, dict) or set(record) != _JOB_FIELDS:
+    if not isinstance(record, dict) or set(record) not in {_JOB_FIELDS_V1, _JOB_FIELDS}:
         raise ConfigError(f"job record is corrupt (unexpected fields): {path}")
-    if record["schema"] != JOB_SCHEMA or not isinstance(record["job_id"], str) or not JOB_ID_RE.fullmatch(record["job_id"]):
+    schema = record.get("schema")
+    if schema not in {1, JOB_SCHEMA} or not isinstance(record["job_id"], str) or not JOB_ID_RE.fullmatch(record["job_id"]):
         raise ConfigError(f"job record is corrupt (identity): {path}")
+    if schema == 1 and set(record) != _JOB_FIELDS_V1:
+        raise ConfigError(f"job record is corrupt (schema fields): {path}")
+    if schema == JOB_SCHEMA and set(record) != _JOB_FIELDS:
+        raise ConfigError(f"job record is corrupt (schema fields): {path}")
+    if schema == JOB_SCHEMA:
+        _validate_request_id(record["request_id"])
     if not isinstance(record["repo_id"], str) or not record["repo_id"]:
         raise ConfigError(f"job record is corrupt (repo_id): {path}")
     if record["kind"] not in JOB_KINDS or record["status"] not in JOB_STATUSES:
@@ -158,14 +180,53 @@ def _store_usage(state: Path) -> tuple[int, int]:
     return count, total
 
 
-def create_job(state: Path, repo_id: str, kind: str, input_data: Mapping[str, object]) -> dict[str, object]:
+def _find_request_job(
+    state: Path,
+    repo_id: str,
+    kind: str,
+    input_data: Mapping[str, object],
+    request_id: str,
+) -> dict[str, object] | None:
+    directories, _truncated = _job_directories(state, MAX_JOB_RECORDS)
+    payload = dict(input_data)
+    for directory in directories:
+        path = directory / "job.json"
+        if not path.exists() and not path.is_symlink():
+            continue
+        try:
+            record = read_job(state, directory.name)
+        except ConfigError:
+            continue
+        if (
+            record.get("request_id") == request_id
+            and record.get("repo_id") == repo_id
+            and record.get("kind") == kind
+        ):
+            if record.get("input") != payload:
+                raise ConfigError("job request_id is already used for different input")
+            return record
+    return None
+
+
+def _create_or_get_job(
+    state: Path,
+    repo_id: str,
+    kind: str,
+    input_data: Mapping[str, object],
+    request_id: str | None = None,
+) -> tuple[dict[str, object], bool]:
     if not isinstance(repo_id, str) or not repo_id:
         raise ConfigError("job repo_id must be non-empty")
     if kind not in JOB_KINDS:
         raise ConfigError(f"unsupported job kind: {kind}")
     payload = _check_payload(dict(input_data), "input", MAX_JOB_INPUT_BYTES)
+    request_id = _validate_request_id(request_id)
     with metadata_lock(state, METADATA_LOCK_TIMEOUT):
         root = ensure_private_dir(_jobs_root(state))
+        if request_id is not None:
+            existing = _find_request_job(state, repo_id, kind, payload, request_id)
+            if existing is not None:
+                return existing, False
         _count, total_bytes = _store_usage(state)
         for _ in range(100):
             job_id = _new_job_id()
@@ -176,6 +237,7 @@ def create_job(state: Path, repo_id: str, kind: str, input_data: Mapping[str, ob
                 "job_id": job_id,
                 "repo_id": repo_id,
                 "kind": kind,
+                "request_id": request_id,
                 "status": "queued",
                 "input": payload,
                 "result": None,
@@ -192,8 +254,19 @@ def create_job(state: Path, repo_id: str, kind: str, input_data: Mapping[str, ob
             except FileExistsError:
                 continue
             atomic_write_text(directory / "job.json", encoded)
-            return record
+            return record, True
     raise ConfigError("could not allocate a dashboard job ID")
+
+
+def create_job(
+    state: Path,
+    repo_id: str,
+    kind: str,
+    input_data: Mapping[str, object],
+    *,
+    request_id: str | None = None,
+) -> dict[str, object]:
+    return _create_or_get_job(state, repo_id, kind, input_data, request_id)[0]
 
 
 def read_job(state: Path, job_id: str) -> dict[str, object]:
@@ -341,14 +414,21 @@ class JobRunner:
         handler: Callable[[], Mapping[str, object]],
         *,
         deadline_seconds: float | None = None,
+        request_id: str | None = None,
     ) -> dict[str, object]:
         deadline = self.job_deadline_seconds if deadline_seconds is None else deadline_seconds
         if not isinstance(deadline, (int, float)) or isinstance(deadline, bool) or not 0 < deadline <= MAX_JOB_DEADLINE_SECONDS:
             raise ConfigError("dashboard job deadline is outside the supported range")
         with self._lock:
+            if request_id is not None:
+                existing = _find_request_job(self.state, repo_id, kind, input_data, request_id)
+                if existing is not None:
+                    return existing
             if self._active >= self.max_pending:
                 raise ConfigError("dashboard job queue is full")
-            record = create_job(self.state, repo_id, kind, input_data)
+            record, created = _create_or_get_job(self.state, repo_id, kind, input_data, request_id)
+            if not created:
+                return record
             self._active += 1
         self._executor.submit(self._run, record["job_id"], handler, float(deadline))
         return record
@@ -377,4 +457,4 @@ class JobRunner:
         self._executor.shutdown(wait=wait, cancel_futures=not wait)
 
 
-__all__ = ["JobRunner", "create_job", "prune_jobs", "read_job"]
+__all__ = ["JobRunner", "create_job", "prune_jobs", "read_job", "validate_request_id"]

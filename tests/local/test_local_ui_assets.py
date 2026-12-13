@@ -36,6 +36,9 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert "waitForJob" in app
     assert "JOB_TRACKING_LIMIT_MS" in app
     assert "Check status" in app
+    assert "Recover submission" in app
+    assert "request_id" in app
+    assert "sessionStorage" in app
     assert "activeJobs" in app
     assert "Job status is not confirmed" in app
     assert "Last recorded gate" in app

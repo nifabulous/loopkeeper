@@ -29,7 +29,7 @@ from ..dashboard_agents import (
     triage_action,
 )
 from ..hosted import pull_view, pulls_view
-from .jobs import JobRunner, prune_jobs, read_job
+from .jobs import JobRunner, prune_jobs, read_job, validate_request_id
 from ..setup import SetupPlan, Step
 
 MAX_SETUP_BODY_BYTES = 64 * 1024
@@ -131,6 +131,8 @@ def _config_error(exc: ConfigError) -> tuple[int, dict[str, str]]:
     if message in {"run not found", "finding not found", "job not found"} or "is not registered" in message:
         return _error(404, message)
     if message == "setup plan is stale; request a new preview":
+        return _error(409, message)
+    if message == "job request_id is already used for different input":
         return _error(409, message)
     return _error(400, message)
 
@@ -255,20 +257,23 @@ def dispatch_post(
                 env=env,
             )
         if len(parts) == 4 and parts[0] == "repos" and parts[2] == "actions" and parts[3] == "arbitrate":
-            if set(payload) != {"branch"} or not isinstance(payload["branch"], str):
-                raise ConfigError("arbitrate action body must contain branch")
+            if set(payload) not in ({"branch"}, {"branch", "request_id"}) or not isinstance(payload["branch"], str):
+                raise ConfigError("arbitrate action body must contain branch and optional request_id")
+            request_id = validate_request_id(payload.get("request_id"))
             if job_runner is not None:
                 job = job_runner.submit(
                     parts[1],
                     "arbitrate",
                     {"branch": payload["branch"]},
                     partial(arbitrate_action, state, parts[1], payload["branch"], env=env),
+                    request_id=request_id,
                 )
                 return 202, {"job": job}
             return 200, arbitrate_action(state, parts[1], payload["branch"], env=env)
         if len(parts) == 4 and parts[0] == "repos" and parts[2] == "actions" and parts[3] == "review":
-            if set(payload) != {"branch"} or not isinstance(payload["branch"], str):
-                raise ConfigError("review action body must contain branch")
+            if set(payload) not in ({"branch"}, {"branch", "request_id"}) or not isinstance(payload["branch"], str):
+                raise ConfigError("review action body must contain branch and optional request_id")
+            request_id = validate_request_id(payload.get("request_id"))
             if job_runner is not None:
                 job = job_runner.submit(
                     parts[1],
@@ -276,15 +281,17 @@ def dispatch_post(
                     {"branch": payload["branch"]},
                     partial(review_action, state, parts[1], payload["branch"], env=env),
                     deadline_seconds=MODEL_JOB_DEADLINE_SECONDS,
+                    request_id=request_id,
                 )
                 return 202, {"job": job}
             return 200, review_action(state, parts[1], payload["branch"], env=env)
         if len(parts) == 4 and parts[0] == "repos" and parts[2] == "actions" and parts[3] == "agent":
-            if set(payload) != {"agent", "branch", "task"}:
-                raise ConfigError("agent action body must contain agent, branch and task")
+            if set(payload) not in ({"agent", "branch", "task"}, {"agent", "branch", "task", "request_id"}):
+                raise ConfigError("agent action body must contain agent, branch, task and optional request_id")
             agent_name = payload["agent"]
             branch = payload["branch"]
             task = payload["task"]
+            request_id = validate_request_id(payload.get("request_id"))
             if not isinstance(agent_name, str) or agent_name not in RESEARCH_AGENT_NAMES:
                 raise ConfigError(f"unsupported agent {agent_name!r}")
             if not isinstance(branch, str) or not branch:
@@ -300,14 +307,16 @@ def dispatch_post(
                     {"agent": agent_name, "branch": branch, "task": task},
                     partial(agent_action, state, parts[1], branch, agent_name, task, env=env),
                     deadline_seconds=MODEL_JOB_DEADLINE_SECONDS,
+                    request_id=request_id,
                 )
                 return 202, {"job": job}
             return 200, agent_action(state, parts[1], branch, agent_name, task, env=env)
         if len(parts) == 4 and parts[0] == "repos" and parts[2] == "actions" and parts[3] == "triage":
-            if set(payload) != {"branch", "task"}:
-                raise ConfigError("triage action body must contain branch and task")
+            if set(payload) not in ({"branch", "task"}, {"branch", "task", "request_id"}):
+                raise ConfigError("triage action body must contain branch, task and optional request_id")
             branch = payload["branch"]
             task = payload["task"]
+            request_id = validate_request_id(payload.get("request_id"))
             if not isinstance(branch, str) or not branch:
                 raise ConfigError("triage action branch must be a non-empty string")
             if not isinstance(task, str) or not task.strip():
@@ -321,6 +330,7 @@ def dispatch_post(
                     {"branch": branch, "task": task},
                     partial(triage_action, state, parts[1], branch, task, env=env),
                     deadline_seconds=MODEL_JOB_DEADLINE_SECONDS,
+                    request_id=request_id,
                 )
                 return 202, {"job": job}
             return 200, triage_action(state, parts[1], branch, task, env=env)

@@ -6,6 +6,7 @@
   let renderSequence = 0;
   const JOB_TRACKING_LIMIT_MS = 15 * 60 * 1000;
   const JOB_POLL_DELAYS_MS = [500, 1000, 2000, 5000];
+  const JOB_REQUEST_STORAGE_KEY = 'loopkeeper.dashboard.request-ids';
   const activeJobs = new Map();
   const app = document.getElementById('app');
   const announcer = document.getElementById('announcer');
@@ -29,6 +30,52 @@
   };
 
   const array = (item) => Array.isArray(item) ? item : [];
+
+  const newRequestId = () => {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+    const bytes = new Uint8Array(16);
+    if (window.crypto && typeof window.crypto.getRandomValues === 'function') window.crypto.getRandomValues(bytes);
+    else for (let index = 0; index < bytes.length; index += 1) bytes[index] = Math.floor(Math.random() * 256);
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  };
+
+  const storedRequestIds = () => {
+    try {
+      const parsed = JSON.parse(window.sessionStorage.getItem(JOB_REQUEST_STORAGE_KEY) || '{}');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (_error) {
+      return {};
+    }
+  };
+
+  const readRequestId = (jobKey) => {
+    const requestId = storedRequestIds()[jobKey];
+    return typeof requestId === 'string' && requestId ? requestId : null;
+  };
+
+  const writeRequestId = (jobKey, requestId) => {
+    if (!jobKey || !requestId) return;
+    try {
+      const values = storedRequestIds();
+      values[jobKey] = requestId;
+      const keys = Object.keys(values);
+      keys.slice(0, Math.max(0, keys.length - 32)).forEach((key) => delete values[key]);
+      window.sessionStorage.setItem(JOB_REQUEST_STORAGE_KEY, JSON.stringify(values));
+    } catch (_error) {
+      // Session storage is an optional recovery aid; the in-memory path remains authoritative.
+    }
+  };
+
+  const clearRequestId = (jobKey) => {
+    if (!jobKey) return;
+    try {
+      const values = storedRequestIds();
+      delete values[jobKey];
+      window.sessionStorage.setItem(JOB_REQUEST_STORAGE_KEY, JSON.stringify(values));
+    } catch (_error) {
+      // Session storage is an optional recovery aid.
+    }
+  };
 
   const element = (tag, className, content) => {
     const node = document.createElement(tag);
@@ -149,10 +196,13 @@
 
   const runAction = async (path, payload, button, target, label, onComplete = null, jobKey = null) => {
     let pendingJobId = jobKey ? activeJobs.get(jobKey) : null;
+    const requestId = jobKey ? (readRequestId(jobKey) || newRequestId()) : null;
     let trackingPending = Boolean(pendingJobId);
+    if (jobKey) writeRequestId(jobKey, requestId);
 
     const finish = async (job) => {
       if (jobKey) activeJobs.delete(jobKey);
+      if (jobKey) clearRequestId(jobKey);
       if (onComplete) await onComplete(job.result || {});
       else actionResult(target, job.result || {});
       announce(`${label} completed.`);
@@ -192,6 +242,21 @@
       announce(value(error && error.message, 'Job status is not confirmed; it may still be running.'));
     };
 
+    const showSubmissionNotice = () => {
+      trackingPending = true;
+      const recoverButton = element('button', 'button-secondary', 'Recover submission');
+      recoverButton.type = 'button';
+      recoverButton.addEventListener('click', () => {
+        recoverButton.disabled = true;
+        runAction(path, payload, button, target, label, onComplete, jobKey);
+      });
+      target.replaceChildren(
+        notice('Submission not confirmed; the server may still be running this job. Recover its status before retrying.'),
+        recoverButton
+      );
+      announce('Submission not confirmed. The job may still be running.');
+    };
+
     button.disabled = true;
     target.replaceChildren(notice(pendingJobId ? `${label} is already running…` : `${label} is running…`));
     announce(pendingJobId ? `${label} is already running.` : `${label} started.`);
@@ -212,13 +277,18 @@
       const response = await request(path, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(payload)
+        body: JSON.stringify(requestId ? {...payload, request_id: requestId} : payload)
       });
       let data = {};
       try { data = await response.json(); } catch (_ignored) { data = {}; }
       if (!response.ok) {
         const error = new Error(data.error || `${label} failed (${response.status})`);
         error.status = response.status;
+        throw error;
+      }
+      if (response.status === 202 && !data.job) {
+        const error = new Error('Submission response did not include a durable job ID');
+        error.code = 'submission-uncertain';
         throw error;
       }
       if (response.status === 202 && data.job) {
@@ -240,7 +310,12 @@
       }
     } catch (error) {
       trackingPending = false;
+      if (error && (error.code === 'submission-uncertain' || !error.status || error.status >= 500) && jobKey && requestId) {
+        showSubmissionNotice();
+        return;
+      }
       if (jobKey) activeJobs.delete(jobKey);
+      if (jobKey) clearRequestId(jobKey);
       target.replaceChildren(notice(value(error && error.message, `${label} failed`), 'error-box'));
       announce(value(error && error.message, `${label} failed`));
     } finally {
@@ -478,11 +553,13 @@
     const reviewHeader = element('div', 'heading-actions section-spacer');
     const reviewJobKey = `review:${routeState.repo}:${routeState.branch}`;
     const pendingReviewJob = activeJobs.get(reviewJobKey);
+    const pendingReviewRequest = readRequestId(reviewJobKey);
     const reviewButton = element(
       'button',
       'button',
       pendingReviewJob
         ? 'Review running'
+        : pendingReviewRequest ? 'Recover review'
         : assurance.freshness === 'missing' ? 'Run review' : assurance.freshness === 'current' ? 'Re-run review' : 'Review current commit'
     );
     reviewButton.type = 'button';
@@ -501,6 +578,7 @@
     };
     reviewButton.addEventListener('click', startReview);
     if (pendingReviewJob) window.setTimeout(startReview, 0);
+    else if (pendingReviewRequest) reviewOutput.append(notice('A previous review submission was not confirmed. Recover its status before starting another review.'));
     reviewHeader.append(reviewButton, reviewOutput);
     app.append(reviewHeader);
     const metrics = element('div', 'metric-grid');

@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from loopkeeper.errors import ConfigError
 from loopkeeper.local.ui.jobs import MAX_JOB_RESULT_BYTES, JobRunner, create_job, prune_jobs, read_job
 
 
@@ -52,6 +53,37 @@ def test_review_is_a_supported_dashboard_job_kind(repo, isolated_env, tmp_path):
     state = tmp_path / "state"
     record = create_job(state, "0123456789abcdef", "review", {"branch": "feature"})
     assert record["kind"] == "review"
+
+
+def test_job_runner_reuses_idempotent_submission_and_rejects_changed_input(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    runner = JobRunner(state, max_workers=1)
+    try:
+        first = runner.submit(
+            "0123456789abcdef",
+            "review",
+            {"branch": "feature"},
+            _successful_job,
+            request_id="review-request-1",
+        )
+        second = runner.submit(
+            "0123456789abcdef",
+            "review",
+            {"branch": "feature"},
+            _successful_job,
+            request_id="review-request-1",
+        )
+        assert second["job_id"] == first["job_id"]
+        with pytest.raises(ConfigError, match="different input"):
+            runner.submit(
+                "0123456789abcdef",
+                "review",
+                {"branch": "other"},
+                _successful_job,
+                request_id="review-request-1",
+            )
+    finally:
+        runner.shutdown(wait=True)
 
 
 def test_job_runner_records_bounded_failure(repo, isolated_env, tmp_path):
