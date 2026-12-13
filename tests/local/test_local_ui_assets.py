@@ -22,6 +22,8 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
         "/api/v1/repos/",
         "/setup/apply",
         "/actions/arbitrate",
+        "/actions/agent",
+        "/actions/triage",
         "/api/v1/jobs/",
         "/api/v1/guide",
     ):
@@ -29,6 +31,8 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert "capabilities" in app
     assert "method: 'POST'" in app
     assert "waitForJob" in app
+    assert "Run researcher" in app
+    assert "Run triage" in app
     assert "location.hash" in app
     assert "textContent" in app
     assert "innerHTML" not in app

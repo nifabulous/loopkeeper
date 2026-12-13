@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from urllib.parse import quote
 
 from loopkeeper.cli import main
@@ -109,6 +110,159 @@ def test_arbitrate_action_reuses_bounded_assurance_without_a_model(repo, isolate
     )
     assert status == 400
     assert "valid branch" in body["error"]
+
+
+def test_researcher_action_accepts_only_a_supported_agent(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+
+    status, body = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/actions/agent",
+        json.dumps({"agent": "not-a-capability", "branch": "feature", "task": "trace this"}).encode("utf-8"),
+    )
+    assert status == 400
+    assert "unsupported agent" in body["error"]
+
+
+def test_researcher_action_runs_a_signed_agent_and_returns_untrusted_text(
+    repo, isolated_env, tmp_path, monkeypatch, model_env
+):
+    from loopkeeper.agent import AgentResult
+    from loopkeeper.local import dashboard_agents
+    from loopkeeper.local.paths import default_trust_key_file
+    from loopkeeper.local.workspace import load_trust_key
+
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+    load_trust_key(default_trust_key_file(os.environ), create=True, repair_mode=True)
+    calls = []
+
+    def fake_run(request, config):
+        calls.append((request, config))
+        return AgentResult("research memo", request_id="agent-request")
+
+    monkeypatch.setattr(dashboard_agents, "run_agent", fake_run)
+    status, result = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/actions/agent",
+        json.dumps({"agent": "impact-researcher", "branch": "feature", "task": "trace callers"}).encode("utf-8"),
+    )
+    assert status == 200
+    assert result["kind"] == "agent"
+    assert result["agent"] == "impact-researcher"
+    assert result["text"] == "research memo"
+    assert result["request_id"] == "agent-request"
+    assert calls and calls[0][0].agent_name == "impact-researcher"
+    assert "trace callers" in calls[0][0].task_text
+
+
+def test_researcher_action_runs_the_packaged_definition_after_attestation(
+    repo, isolated_env, tmp_path, monkeypatch, model_env
+):
+    from loopkeeper.local.paths import default_trust_key_file
+    from loopkeeper.local.workspace import load_trust_key
+    from loopkeeper.transport import ModelResponse
+
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+    load_trust_key(default_trust_key_file(os.environ), create=True, repair_mode=True)
+
+    def fake_request(request, config, opener=None):
+        assert request.instructions.startswith("You are the impact researcher")
+        assert "trace callers" in request.input_text
+        return ModelResponse("packaged researcher", b"raw", False, "packaged-request")
+
+    monkeypatch.setattr("loopkeeper.agent.request_model", fake_request)
+    status, result = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/actions/agent",
+        json.dumps({"agent": "impact-researcher", "branch": "feature", "task": "trace callers"}).encode("utf-8"),
+    )
+    assert status == 200
+    assert result["text"] == "packaged researcher"
+    assert result["request_id"] == "packaged-request"
+
+
+def test_triage_action_uses_the_base_policy_and_returns_model_text(
+    repo, isolated_env, tmp_path, monkeypatch, model_env
+):
+    from loopkeeper.local import dashboard_agents
+    from loopkeeper.local.paths import default_trust_key_file
+    from loopkeeper.local.workspace import load_trust_key
+    from loopkeeper.transport import ModelResponse
+
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+    load_trust_key(default_trust_key_file(os.environ), create=True, repair_mode=True)
+    calls = []
+
+    def fake_request(request, config, opener=None):
+        calls.append((request, config))
+        return ModelResponse("triage memo", b"raw", False, "triage-request")
+
+    monkeypatch.setattr(dashboard_agents, "request_model", fake_request)
+    status, result = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/actions/triage",
+        json.dumps({"branch": "feature", "task": "classify this issue"}).encode("utf-8"),
+    )
+    assert status == 200
+    assert result["kind"] == "triage"
+    assert result["text"] == "triage memo"
+    assert result["request_id"] == "triage-request"
+    assert calls and "classify this issue" in calls[0][0].input_text
+
+
+def test_model_actions_use_the_longer_deadline_when_queued(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+
+    class CaptureRunner:
+        def __init__(self):
+            self.call = None
+
+        def submit(self, *args, **kwargs):
+            self.call = (args, kwargs)
+            return {"job_id": "20261213T000000Z-abcdef12", "status": "queued"}
+
+    runner = CaptureRunner()
+    status, result = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/actions/agent",
+        json.dumps({"agent": "domain-researcher", "branch": "feature", "task": "research the contract"}).encode("utf-8"),
+        job_runner=runner,
+    )
+    assert status == 202
+    assert result["job"]["status"] == "queued"
+    assert runner.call is not None
+    assert runner.call[0][1] == "agent"
+    assert runner.call[1]["deadline_seconds"] == 900.0
+
+
+def test_invalid_agent_model_binding_is_not_hidden_by_local_config(
+    repo, isolated_env, tmp_path, monkeypatch
+):
+    from loopkeeper.local.paths import default_trust_key_file
+    from loopkeeper.local.workspace import load_trust_key
+
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+    load_trust_key(default_trust_key_file(os.environ), create=True, repair_mode=True)
+    config_dir = isolated_env / ".config" / "loopkeeper"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "local.json").write_text('{"schema": 1, "model": "configured-model"}\n', encoding="utf-8")
+    monkeypatch.delenv("LOOPKEEPER_MODEL", raising=False)
+    monkeypatch.setenv("LOOPKEEPER_AGENT_IMPACT_RESEARCHER_MODEL", "bad model")
+    monkeypatch.setenv("LOOPKEEPER_API_KEY", "sk-test-secret-value-0123456789")
+
+    status, body = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/actions/agent",
+        json.dumps({"agent": "impact-researcher", "branch": "feature", "task": "trace callers"}).encode("utf-8"),
+    )
+    assert status == 400
+    assert "unsupported characters" in body["error"]
 
 
 def test_arbitrate_action_returns_a_decision_without_a_model_call(

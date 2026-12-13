@@ -28,3 +28,16 @@ Use `--remote NAME` when the push target is not `origin`. Exit `5` means the
 review gate found a blocking result; exit `2` means configuration, usage, or
 trust setup failed. In either case, the agent reports the result and waits for
 the human when the guide says `NEEDS-HUMAN`.
+
+## Dashboard research actions
+
+From the change screen, an operator can submit bounded issue context to triage
+or ask one of the four read-only researchers (domain, feasibility, impact or
+precedent) for a memo. The dashboard resolves the repository's trusted
+revision, signs the action manifest with the local trust key, and stores the
+model output in a durable job record. Results are display-only: they do not
+mark findings, edit files, change the arbiter decision or bypass the push gate.
+
+`verifying-executor` remains unavailable until Loopkeeper has a verified
+disposable sandbox attestation. A missing model/API key or trust key fails the
+action instead of silently running without the trust boundary.

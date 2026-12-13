@@ -35,6 +35,7 @@ MAX_JOB_RECORDS = 256
 MAX_JOB_STORE_BYTES = 16 * 1024 * 1024
 MAX_PENDING_JOBS = 8
 JOB_DEADLINE_SECONDS = 30.0
+MAX_JOB_DEADLINE_SECONDS = 900.0
 JOB_RETENTION_SECONDS = 7 * 24 * 60 * 60
 _JOB_FIELDS = frozenset(
     {
@@ -338,19 +339,24 @@ class JobRunner:
         kind: str,
         input_data: Mapping[str, object],
         handler: Callable[[], Mapping[str, object]],
+        *,
+        deadline_seconds: float | None = None,
     ) -> dict[str, object]:
+        deadline = self.job_deadline_seconds if deadline_seconds is None else deadline_seconds
+        if not isinstance(deadline, (int, float)) or isinstance(deadline, bool) or not 0 < deadline <= MAX_JOB_DEADLINE_SECONDS:
+            raise ConfigError("dashboard job deadline is outside the supported range")
         with self._lock:
             if self._active >= self.max_pending:
                 raise ConfigError("dashboard job queue is full")
             record = create_job(self.state, repo_id, kind, input_data)
             self._active += 1
-        self._executor.submit(self._run, record["job_id"], handler)
+        self._executor.submit(self._run, record["job_id"], handler, float(deadline))
         return record
 
-    def _run(self, job_id: str, handler: Callable[[], Mapping[str, object]]) -> None:
+    def _run(self, job_id: str, handler: Callable[[], Mapping[str, object]], deadline: float) -> None:
         try:
             _update_job(self.state, job_id, status="running", started_at=_now())
-            result = _run_with_deadline(handler, self.job_deadline_seconds)
+            result = _run_with_deadline(handler, deadline)
             _update_job(self.state, job_id, status="succeeded", result=result, finished_at=_now())
         except Exception as exc:
             try:

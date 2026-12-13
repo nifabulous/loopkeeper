@@ -74,6 +74,44 @@
     throw new Error('Dashboard job timed out');
   };
 
+  const formField = (labelText, input) => {
+    const field = element('div', 'form-field');
+    const label = element('label', 'form-label', labelText);
+    label.htmlFor = input.id;
+    field.append(label, input);
+    return field;
+  };
+
+  const actionResult = (target, result) => {
+    target.replaceChildren();
+    const heading = element('h3', '', result.kind === 'triage' ? 'Triage result' : `${value(result.agent)} result`);
+    const meta = element('p', 'meta', `${value(result.repo)} / ${value(result.branch)} / HEAD ${shortSha(result.head_sha)}`);
+    const text = element('pre', 'action-output', value(result.text, 'The action returned no text.'));
+    target.append(heading, meta, text);
+    if (result.valid === false) target.append(notice(`The model output was not a valid triage trailer: ${value(result.diagnostic)}`));
+  };
+
+  const runAction = async (path, payload, button, target, label) => {
+    button.disabled = true;
+    target.replaceChildren(notice(`${label} is running…`));
+    try {
+      const response = await request(path, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload)
+      });
+      let data = {};
+      try { data = await response.json(); } catch (_ignored) { data = {}; }
+      if (!response.ok) throw new Error(data.error || `${label} failed (${response.status})`);
+      const job = response.status === 202 && data.job ? await waitForJob(data.job.job_id) : {result: data};
+      actionResult(target, job.result || {});
+    } catch (error) {
+      target.replaceChildren(notice(value(error && error.message, `${label} failed`), 'error-box'));
+    } finally {
+      button.disabled = false;
+    }
+  };
+
   const route = () => {
     const params = new URLSearchParams(window.location.search);
     return {
@@ -265,6 +303,69 @@
     }
     columns.append(historyCard);
     app.append(columns);
+    const analysis = card('card section-spacer');
+    analysis.append(element('h2', '', 'Run analysis'), element('p', 'meta', 'Model output is shown as untrusted text and never changes the gate or the arbiter.'));
+
+    const researcherForm = element('form', 'action-form');
+    const researcherSelect = document.createElement('select');
+    researcherSelect.id = 'researcher-agent';
+    researcherSelect.name = 'agent';
+    [
+      ['domain-researcher', 'Domain researcher'],
+      ['feasibility-researcher', 'Feasibility researcher'],
+      ['impact-researcher', 'Impact researcher'],
+      ['precedent-researcher', 'Precedent researcher']
+    ].forEach(([agent, label]) => {
+      const option = document.createElement('option');
+      option.value = agent;
+      option.textContent = label;
+      researcherSelect.append(option);
+    });
+    const researcherTask = document.createElement('textarea');
+    researcherTask.id = 'researcher-task';
+    researcherTask.name = 'task';
+    researcherTask.rows = 4;
+    researcherTask.required = true;
+    researcherTask.placeholder = 'What should the researcher establish?';
+    const researcherButton = element('button', 'button', 'Run researcher');
+    researcherButton.type = 'submit';
+    const researcherOutput = element('div', 'action-result');
+    researcherForm.append(formField('Researcher', researcherSelect), formField('Question', researcherTask), researcherButton, researcherOutput);
+    researcherForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      runAction(
+        `/api/v1/repos/${encodeURIComponent(routeState.repo)}/actions/agent`,
+        {agent: researcherSelect.value, branch: routeState.branch, task: researcherTask.value},
+        researcherButton,
+        researcherOutput,
+        'Researcher'
+      );
+    });
+    analysis.append(researcherForm);
+
+    const triageForm = element('form', 'action-form section-spacer');
+    const triageTask = document.createElement('textarea');
+    triageTask.id = 'triage-task';
+    triageTask.name = 'task';
+    triageTask.rows = 4;
+    triageTask.required = true;
+    triageTask.placeholder = 'Paste the issue or question to triage.';
+    const triageButton = element('button', 'button-secondary', 'Run triage');
+    triageButton.type = 'submit';
+    const triageOutput = element('div', 'action-result');
+    triageForm.append(formField('Issue context', triageTask), triageButton, triageOutput);
+    triageForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      runAction(
+        `/api/v1/repos/${encodeURIComponent(routeState.repo)}/actions/triage`,
+        {branch: routeState.branch, task: triageTask.value},
+        triageButton,
+        triageOutput,
+        'Triage'
+      );
+    });
+    analysis.append(triageForm);
+    app.append(analysis);
     const actions = element('div', 'heading-actions section-spacer');
     actions.append(linkFor('Open setup', `screen=setup&repo=${encodeURIComponent(routeState.repo)}`, 'button-secondary'));
     const arbitrate = element('button', 'button-secondary', 'Run arbiter');
