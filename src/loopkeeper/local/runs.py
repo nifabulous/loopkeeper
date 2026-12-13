@@ -59,6 +59,7 @@ MAX_ERROR_BYTES = 512
 DEFAULT_PRUNE_OLDER_THAN_DAYS = 30
 DEFAULT_PRUNE_KEEP = 1
 _TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+PRUNABLE_RUN_STATUSES = frozenset({"error", STATUS_ERROR_AFTER_REPLY, "complete", "UNVERIFIABLE", "MALFORMED-TRAILER"})
 
 
 def utc_now() -> str:
@@ -238,9 +239,11 @@ def prune_runs(
             record = read_run_record(record_path)
             if record.get("run_id") != directory.name or record.get("repo_id") != repo_id:
                 raise ConfigError(f"run record identity does not match its directory: {record_path}")
-            if not isinstance(record.get("status"), str) or not record.get("status"):
-                raise ConfigError(f"run record has an invalid status: {record_path}")
+            if record.get("status") not in PRUNABLE_RUN_STATUSES:
+                raise ConfigError(f"run record is not a completed run: {record_path}")
             entries.append((directory, record, _finished_at(record, record_path)))
+
+        entries.sort(key=lambda item: (item[2], str(item[1]["run_id"])))
 
         # Dispositions are written under the metadata lock. Hold it while
         # selecting and deleting so a concurrent annotation cannot reference a
@@ -357,7 +360,8 @@ def _runs(args: argparse.Namespace) -> int:
     if not args.yes:
         if not os.isatty(0):
             raise ConfigError("runs prune requires --yes when stdin is not interactive")
-        answer = input(f"Prune {len(plan['candidates'])} run(s) for {info.slug}? [y/N] ")
+        print(f"Prune {len(plan['candidates'])} run(s) for {info.slug}? [y/N] ", file=sys.stderr, end="", flush=True)
+        answer = input()
         if answer.strip().lower() not in {"y", "yes"}:
             plan["cancelled"] = True
             plan["pruned"] = 0
