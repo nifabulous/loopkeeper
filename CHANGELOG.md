@@ -6,6 +6,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
+### Added
+
+- Hosted pull-request detail now supports read-only review/check history from
+  GitHub or Azure DevOps when the matching CLI is installed and authenticated.
+- Optional configured per-million-token rates add a bounded estimated cost to
+  new run records and the dashboard; no pricing is inferred when rates are not
+  configured.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added
@@ -14,17 +24,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   registered repository has a GitHub slug and an authenticated `gh` CLI. Missing
   or unavailable hosted access is reported explicitly and local branches remain
   available.
-- Hosted pull-request detail now supports read-only review/check history from
-  GitHub or Azure DevOps when the matching CLI is installed and authenticated.
-
 - New local review records capture bounded provider token usage when the model
   returns it, and the dashboard shows input, output and total tokens per run.
   Older run record schemas remain readable and records without provider usage
   stay explicitly unpriced.
-- Optional configured per-million-token rates add a bounded estimated cost to
-  new run records and the dashboard; no pricing is inferred when rates are not
-  configured.
-
 - `loopkeeper runs prune` explicitly removes old completed run records. It
   supports dry runs, age and newest-run retention limits, confirmation, and
   preserves runs referenced by finding dispositions.
@@ -453,8 +456,8 @@ pre-release behaviour.
   selection is part of the trust-boundary contract rather than an incidental
   formatting choice.
 
-[Unreleased]: https://github.com/nifabulous/loopkeeper/compare/v0.4.0...HEAD
-[0.4.0]: https://github.com/nifabulous/loopkeeper/releases/tag/v0.4.0
+[Unreleased]: https://github.com/nifabulous/loopkeeper/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/nifabulous/loopkeeper/releases/tag/v0.5.0
 [0.3.0]: https://github.com/nifabulous/loopkeeper/releases/tag/v0.3.0
 [0.2.0]: https://github.com/nifabulous/loopkeeper/releases/tag/v0.2.0
 [0.1.1]: https://github.com/nifabulous/loopkeeper/releases/tag/v0.1.1
