@@ -227,6 +227,37 @@
       grid.append(item);
     });
     app.append(grid);
+    const pullsCard = card('card section-spacer');
+    pullsCard.append(element('h2', '', 'Pull requests'));
+    try {
+      const hosted = await requestJson(`/api/v1/repos/${encodeURIComponent(routeState.repo)}/pulls`);
+      if (sequence !== renderSequence) return;
+      if (hosted.status !== 'available') {
+        pullsCard.append(notice(value(hosted.reason, 'Hosted pull requests are not available.')));
+      } else if (!array(hosted.pulls).length) {
+        pullsCard.append(notice('No open pull requests were found.', 'empty-state'));
+      } else {
+        const stack = element('div', 'stack');
+        array(hosted.pulls).forEach((pull) => {
+          const item = card('card');
+          item.append(element('h3', '', `#${value(pull.number)} ${value(pull.title)}`));
+          item.append(dataRow('Head', `${value(pull.headRefName)} / ${shortSha(pull.headRefOid)}`));
+          item.append(dataRow('Base', value(pull.baseRefName)));
+          if (typeof pull.url === 'string' && pull.url.startsWith('https://')) {
+            const url = element('a', '', 'Open on GitHub');
+            url.href = pull.url;
+            url.target = '_blank';
+            url.rel = 'noreferrer';
+            item.append(url);
+          }
+          stack.append(item);
+        });
+        pullsCard.append(stack);
+      }
+    } catch (error) {
+      pullsCard.append(notice(value(error && error.message, 'Hosted pull requests are not available.'), 'error-box'));
+    }
+    app.append(pullsCard);
   };
 
   const renderBranches = async (routeState, sequence) => {

@@ -8,6 +8,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The dashboard can show bounded, read-only open GitHub pull requests when the
+  registered repository has a GitHub slug and an authenticated `gh` CLI. Missing
+  or unavailable hosted access is reported explicitly and local branches remain
+  available.
+
 - New local review records capture bounded provider token usage when the model
   returns it, and the dashboard shows input, output and total tokens per run.
   Older run record schemas remain readable and records without provider usage

@@ -117,6 +117,12 @@ When a provider returns token counters, new run records and the dashboard's
 run history show input, output and total tokens. Providers that omit usage leave
 the field unset; Loopkeeper does not invent a cost without a pricing contract.
 
+The repository branch screen also attempts a read-only GitHub pull-request
+lookup through the locally authenticated `gh` CLI. It never writes to GitHub;
+if `gh` is unavailable, unauthenticated, or the repository is not a GitHub
+owner/name, the dashboard reports that hosted data is unavailable and continues
+to show local branches.
+
 Sessions are bounded operational coordination. They can pause for a human at
 the soft gate, stop at the hard cap, and be cancelled without changing the
 review history or push decision:
