@@ -19,8 +19,8 @@ from .paths import atomic_write_text, dump_json, ensure_private_dir, load_json_s
 
 # Run record versions this Loopkeeper reads. Version 1 records have no ``config``; versions 2 and 3
 # remain readable so intent-aware reviews never strand existing evidence.
-RUN_SCHEMA = 4
-SUPPORTED_RUN_SCHEMAS = (1, 2, 3, 4)
+RUN_SCHEMA = 5
+SUPPORTED_RUN_SCHEMAS = (1, 2, 3, 4, 5)
 # A run that failed after the model replied: unlike "error", it may hide a review
 # that found problems, so it is never passed over (spec 7.7).
 STATUS_ERROR_AFTER_REPLY = "error-after-reply"
@@ -54,10 +54,12 @@ RUN_FIELDS = (
 RUN_FIELDS_V2 = (*RUN_FIELDS, "config")
 RUN_FIELDS_V3 = RUN_FIELDS_V2
 RUN_FIELDS_V4 = (*RUN_FIELDS_V3, "usage")
+RUN_FIELDS_V5 = (*RUN_FIELDS_V4, "cost_usd_micros")
 TRIGGERS = ("cli", "hook", "dashboard")
 MODES = ("branch", "staged", "committed")
 MAX_ERROR_BYTES = 512
 MAX_USAGE_TOKENS = 1_000_000_000
+MAX_COST_USD_MICROS = 1_000_000_000_000_000
 DEFAULT_PRUNE_OLDER_THAN_DAYS = 30
 DEFAULT_PRUNE_KEEP = 1
 MAX_PRUNE_OLDER_THAN_DAYS = 36_500
@@ -131,6 +133,8 @@ def run_fields(schema: object) -> tuple[str, ...]:
         return RUN_FIELDS_V3
     if schema == 4:
         return RUN_FIELDS_V4
+    if schema == 5:
+        return RUN_FIELDS_V5
     raise ValueError(f"run record version {schema!r} is not one of {SUPPORTED_RUN_SCHEMAS}")
 
 
@@ -162,12 +166,19 @@ def write_run_record(run_dir: Path, record: Mapping[str, object]) -> None:
     extra = sorted(set(record) - set(expected))
     if missing or extra:
         raise ValueError(f"run record fields wrong: missing {missing}, unexpected {extra}")
-    if record["schema"] in (2, 3, 4):  # never write a record that read_run_record would call corrupt
+    if record["schema"] in (2, 3, 4, 5):  # never write a record that read_run_record would call corrupt
         from .config_identity import check_config_record
 
         check_config_record(record["config"])
     if record["schema"] == 4:
         _validate_usage(record["usage"], run_dir / "run.json")
+    if record["schema"] == 5:
+        _validate_usage(record["usage"], run_dir / "run.json")
+        cost = record["cost_usd_micros"]
+        if cost is not None and (
+            not isinstance(cost, int) or isinstance(cost, bool) or cost < 0 or cost > MAX_COST_USD_MICROS
+        ):
+            raise ValueError(f"run record cost_usd_micros is invalid: {run_dir / 'run.json'}")
     atomic_write_text(run_dir / "run.json", dump_json(dict(record)))
 
 
@@ -183,7 +194,7 @@ def read_run_record(path: Path) -> dict[str, object]:
         )
     if type(schema) is not int or set(data) != set(run_fields(schema)):  # noqa: E721
         raise ConfigError(f"run record is corrupt (unexpected fields or schema): {path}")
-    if schema in (2, 3, 4):
+    if schema in (2, 3, 4, 5):
         from .config_identity import check_config_record
 
         try:
@@ -192,6 +203,13 @@ def read_run_record(path: Path) -> dict[str, object]:
             raise ConfigError(f"run record is corrupt ({exc}): {path}") from None
     if schema == 4:
         _validate_usage(data["usage"], path)
+    if schema == 5:
+        _validate_usage(data["usage"], path)
+        cost = data["cost_usd_micros"]
+        if cost is not None and (
+            not isinstance(cost, int) or isinstance(cost, bool) or cost < 0 or cost > MAX_COST_USD_MICROS
+        ):
+            raise ConfigError(f"run record is corrupt (cost_usd_micros): {path}")
     return data
 
 

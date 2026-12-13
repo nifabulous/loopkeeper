@@ -29,6 +29,8 @@ _CONFIG_TYPES: dict[str, type] = {
     "request_timeout": int,
     "reasoning_effort": str,
     "api_key_file": str,
+    "input_cost_per_million_usd_micros": int,
+    "output_cost_per_million_usd_micros": int,
 }
 _ENV_FOR_CONFIG = {
     "model": "LOOPKEEPER_MODEL",
@@ -40,6 +42,10 @@ _ENV_FOR_CONFIG = {
     "reasoning_effort": "LOOPKEEPER_REASONING_EFFORT",
 }
 _PER_SLOT_MODEL_ENV = "LOOPKEEPER_AGENT_REVIEW_MODEL"
+_PRICING_ENV = {
+    "input_cost_per_million_usd_micros": "LOOPKEEPER_INPUT_COST_PER_MILLION_USD_MICROS",
+    "output_cost_per_million_usd_micros": "LOOPKEEPER_OUTPUT_COST_PER_MILLION_USD_MICROS",
+}
 LOCAL_DEFAULTS = {"LOOPKEEPER_MAX_OUTPUT_TOKENS": "32000", "LOOPKEEPER_MAX_OUTPUT_BYTES": "50000"}
 SETTING_FLAGS = (
     "max_output_tokens",
@@ -52,11 +58,27 @@ SETTING_FLAGS = (
 
 
 @dataclass(frozen=True)
+class Pricing:
+    """Optional explicit rates, stored as microdollars per million tokens."""
+
+    input_micros_per_million: int
+    output_micros_per_million: int
+
+    def estimate(self, usage: Mapping[str, int]) -> int:
+        return (
+            usage["input_tokens"] * self.input_micros_per_million
+            + usage["output_tokens"] * self.output_micros_per_million
+            + 500_000
+        ) // 1_000_000
+
+
+@dataclass(frozen=True)
 class LocalSettings:
     settings: Settings
     model: str | None
     api_key: str | None = field(repr=False)
     api_key_source: str | None
+    pricing: Pricing | None
 
 
 def load_local_config(path: Path) -> dict[str, object]:
@@ -90,6 +112,29 @@ def _check_api_key(key: str, source: str) -> str:
     if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in key):
         raise ConfigError(f"API key from {source} contains whitespace or control characters; it must be one token")
     return key
+
+
+def _resolve_pricing(config: Mapping[str, object], env: Mapping[str, str]) -> Pricing | None:
+    values: dict[str, int | None] = {}
+    for key, env_key in _PRICING_ENV.items():
+        raw: object = env.get(env_key, config.get(key))
+        if raw is None or raw == "":
+            values[key] = None
+            continue
+        try:
+            parsed = int(raw)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{env_key} must be a non-negative integer") from None
+        if parsed < 0 or parsed > 1_000_000_000_000:
+            raise ConfigError(f"{env_key} must be between 0 and 1000000000000")
+        values[key] = parsed
+    input_rate = values["input_cost_per_million_usd_micros"]
+    output_rate = values["output_cost_per_million_usd_micros"]
+    if input_rate is None and output_rate is None:
+        return None
+    if input_rate is None or output_rate is None:
+        raise ConfigError("input and output pricing must be configured together")
+    return Pricing(input_rate, output_rate)
 
 
 def _read_api_key_file(path: Path, work_tree: Path) -> str:
@@ -166,4 +211,10 @@ def resolve_local_settings(
             configured = config_resolved.parent / configured
         api_key = _read_api_key_file(configured, work_tree)
         source = "local config api_key_file"
-    return LocalSettings(settings=settings, model=model, api_key=api_key, api_key_source=source)
+    return LocalSettings(
+        settings=settings,
+        model=model,
+        api_key=api_key,
+        api_key_source=source,
+        pricing=_resolve_pricing(config, env),
+    )

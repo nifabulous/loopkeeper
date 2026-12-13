@@ -31,8 +31,9 @@ def test_local_review_records_bounded_model_usage(repo, model_env, fake_model, i
     assert main(["local-review", "--repo", str(repo), "--committed", "--base", "main"]) == 0
     info = resolve_repo(repo)
     [run] = list_runs(state, info.repo_id)
-    assert run["schema"] == 4
+    assert run["schema"] == 5
     assert run["usage"] == {"input_tokens": 12, "output_tokens": 7, "total_tokens": 19}
+    assert run["cost_usd_micros"] is None
 
     path = runs_root(state, info.repo_id) / run["run_id"] / "run.json"
     record = json.loads(path.read_text(encoding="utf-8"))

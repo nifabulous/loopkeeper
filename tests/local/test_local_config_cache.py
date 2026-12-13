@@ -92,6 +92,7 @@ def test_a_version_1_record_never_satisfies_the_cache(repo, model_env, fake_mode
     record = json.loads(path.read_text(encoding="utf-8"))
     record.pop("config")
     record.pop("usage", None)
+    record.pop("cost_usd_micros", None)
     record["schema"] = 1
     path.write_text(json.dumps(record), encoding="utf-8")
     before = path.read_bytes()
@@ -119,6 +120,7 @@ def test_an_unknown_configuration_does_not_match_a_version_1_record_either(repo,
     record = json.loads(path.read_text(encoding="utf-8"))
     record.pop("config")
     record.pop("usage", None)
+    record.pop("cost_usd_micros", None)
     record["schema"] = 1
     path.write_text(json.dumps(record), encoding="utf-8")
     monkeypatch.delenv("LOOPKEEPER_MODEL")

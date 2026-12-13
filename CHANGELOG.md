@@ -21,6 +21,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   returns it, and the dashboard shows input, output and total tokens per run.
   Older run record schemas remain readable and records without provider usage
   stay explicitly unpriced.
+- Optional configured per-million-token rates add a bounded estimated cost to
+  new run records and the dashboard; no pricing is inferred when rates are not
+  configured.
 
 - `loopkeeper runs prune` explicitly removes old completed run records. It
   supports dry runs, age and newest-run retention limits, confirmation, and
