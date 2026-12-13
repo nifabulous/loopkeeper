@@ -6,6 +6,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The localhost dashboard can run policy-backed triage and the four read-only
+  researcher agents. Inputs are bounded operator data, manifests are locally
+  caller-attested, outputs are sanitized and shown as untrusted text, and the
+  existing arbiter and push gate remain the only decision authorities.
+- Model-backed dashboard actions use the durable job store with a bounded
+  long-running deadline; deterministic actions keep their shorter deadline.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added
@@ -17,9 +26,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The dashboard setup screen can preview and apply the same initialization plan
   as `loopkeeper init`. Apply requests are CSRF-protected, stale-plan checked,
   serialized with the repository setup lock, and never commit or push.
-- The dashboard guide now exposes the planned triage, arbiter and researcher
-  capabilities, and clearly marks `verifying-executor` unavailable until a
-  disposable sandbox attestation exists. It does not launch model jobs yet.
+- The dashboard guide exposes triage, arbiter and researcher capabilities, and
+  clearly marks `verifying-executor` unavailable until a disposable sandbox
+  attestation exists.
 - The change screen can run the existing deterministic arbiter through a
   CSRF-protected action route. It returns an explicit no-history result and
   never starts a model call.

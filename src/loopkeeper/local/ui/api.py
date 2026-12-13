@@ -19,6 +19,13 @@ from ..dashboard_service import (
     setup_view,
     workspace_view,
 )
+from ..dashboard_agents import (
+    MODEL_JOB_DEADLINE_SECONDS,
+    RESEARCH_AGENT_NAMES,
+    MAX_DASHBOARD_TASK_BYTES,
+    agent_action,
+    triage_action,
+)
 from .jobs import JobRunner, prune_jobs, read_job
 from ..setup import SetupPlan, Step
 
@@ -35,9 +42,9 @@ _GUIDE = {
     "capabilities": [
         {
             "name": "triage",
-            "status": "planned",
+            "status": "available",
             "summary": "Bounded issue triage from the dashboard.",
-            "reason": "The dashboard action job is not wired yet.",
+            "reason": "Runs the trusted base policy against operator-supplied issue context.",
         },
         {
             "name": "arbitrate",
@@ -47,27 +54,27 @@ _GUIDE = {
         },
         {
             "name": "domain-researcher",
-            "status": "planned",
+            "status": "available",
             "summary": "Research external facts with cited sources.",
-            "reason": "The dashboard action job is not wired yet.",
+            "reason": "Runs as a bounded, caller-attested read-only agent job.",
         },
         {
             "name": "feasibility-researcher",
-            "status": "planned",
+            "status": "available",
             "summary": "Test whether a persistent finding can be satisfied in its layer.",
-            "reason": "The dashboard action job is not wired yet.",
+            "reason": "Runs as a bounded, caller-attested read-only agent job.",
         },
         {
             "name": "impact-researcher",
-            "status": "planned",
+            "status": "available",
             "summary": "Trace callers and determine whether a risk is reachable.",
-            "reason": "The dashboard action job is not wired yet.",
+            "reason": "Runs as a bounded, caller-attested read-only agent job.",
         },
         {
             "name": "precedent-researcher",
-            "status": "planned",
+            "status": "available",
             "summary": "Compare a design fork with established implementations.",
-            "reason": "The dashboard action job is not wired yet.",
+            "reason": "Runs as a bounded, caller-attested read-only agent job.",
         },
         {
             "name": "verifying-executor",
@@ -226,6 +233,51 @@ def dispatch_post(
                 )
                 return 202, {"job": job}
             return 200, arbitrate_action(state, parts[1], payload["branch"], env=env)
+        if len(parts) == 4 and parts[0] == "repos" and parts[2] == "actions" and parts[3] == "agent":
+            if set(payload) != {"agent", "branch", "task"}:
+                raise ConfigError("agent action body must contain agent, branch and task")
+            agent_name = payload["agent"]
+            branch = payload["branch"]
+            task = payload["task"]
+            if not isinstance(agent_name, str) or agent_name not in RESEARCH_AGENT_NAMES:
+                raise ConfigError(f"unsupported agent {agent_name!r}")
+            if not isinstance(branch, str) or not branch:
+                raise ConfigError("agent action branch must be a non-empty string")
+            if not isinstance(task, str) or not task.strip():
+                raise ConfigError("dashboard action task must be a non-empty string")
+            if len(task.encode("utf-8")) > MAX_DASHBOARD_TASK_BYTES:
+                raise ConfigError(f"dashboard action task exceeds {MAX_DASHBOARD_TASK_BYTES} bytes")
+            if job_runner is not None:
+                job = job_runner.submit(
+                    parts[1],
+                    "agent",
+                    {"agent": agent_name, "branch": branch, "task": task},
+                    partial(agent_action, state, parts[1], branch, agent_name, task, env=env),
+                    deadline_seconds=MODEL_JOB_DEADLINE_SECONDS,
+                )
+                return 202, {"job": job}
+            return 200, agent_action(state, parts[1], branch, agent_name, task, env=env)
+        if len(parts) == 4 and parts[0] == "repos" and parts[2] == "actions" and parts[3] == "triage":
+            if set(payload) != {"branch", "task"}:
+                raise ConfigError("triage action body must contain branch and task")
+            branch = payload["branch"]
+            task = payload["task"]
+            if not isinstance(branch, str) or not branch:
+                raise ConfigError("triage action branch must be a non-empty string")
+            if not isinstance(task, str) or not task.strip():
+                raise ConfigError("dashboard action task must be a non-empty string")
+            if len(task.encode("utf-8")) > MAX_DASHBOARD_TASK_BYTES:
+                raise ConfigError(f"dashboard action task exceeds {MAX_DASHBOARD_TASK_BYTES} bytes")
+            if job_runner is not None:
+                job = job_runner.submit(
+                    parts[1],
+                    "triage",
+                    {"branch": branch, "task": task},
+                    partial(triage_action, state, parts[1], branch, task, env=env),
+                    deadline_seconds=MODEL_JOB_DEADLINE_SECONDS,
+                )
+                return 202, {"job": job}
+            return 200, triage_action(state, parts[1], branch, task, env=env)
         return _error(404, "not found")
     except ConfigError as exc:
         return _config_error(exc)
