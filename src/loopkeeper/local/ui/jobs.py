@@ -187,7 +187,9 @@ def _find_request_job(
     input_data: Mapping[str, object],
     request_id: str,
 ) -> dict[str, object] | None:
-    directories, _truncated = _job_directories(state, MAX_JOB_RECORDS)
+    directories, truncated = _job_directories(state, MAX_JOB_RECORDS)
+    if truncated:
+        raise ConfigError("job idempotency lookup is incomplete; prune completed jobs before retrying")
     payload = dict(input_data)
     for directory in directories:
         path = directory / "job.json"
@@ -195,8 +197,8 @@ def _find_request_job(
             continue
         try:
             record = read_job(state, directory.name)
-        except ConfigError:
-            continue
+        except ConfigError as exc:
+            raise ConfigError("job idempotency lookup could not verify existing job records") from exc
         if (
             record.get("request_id") == request_id
             and record.get("repo_id") == repo_id
