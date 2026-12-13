@@ -345,7 +345,10 @@ def _extract_usage(body: dict[str, object], api_style: str) -> dict[str, int] | 
     values = {"input_tokens": raw.get(input_key), "output_tokens": raw.get(output_key), "total_tokens": raw.get("total_tokens")}
     if not all(isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 1_000_000_000 for value in values.values()):
         return None
-    return {key: int(value) for key, value in values.items()}
+    normalized = {key: int(value) for key, value in values.items()}
+    if normalized["total_tokens"] != normalized["input_tokens"] + normalized["output_tokens"]:
+        return None
+    return normalized
 
 
 def request_model(

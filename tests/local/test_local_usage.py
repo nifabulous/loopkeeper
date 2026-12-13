@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from loopkeeper.cli import main
 from loopkeeper.local.registry import resolve_repo
-from loopkeeper.local.runs import list_runs
+from loopkeeper.local.runs import list_runs, runs_root
+from loopkeeper.errors import ConfigError
 from loopkeeper.transport import ModelResponse
 
 
@@ -28,3 +33,10 @@ def test_local_review_records_bounded_model_usage(repo, model_env, fake_model, i
     [run] = list_runs(state, info.repo_id)
     assert run["schema"] == 4
     assert run["usage"] == {"input_tokens": 12, "output_tokens": 7, "total_tokens": 19}
+
+    path = runs_root(state, info.repo_id) / run["run_id"] / "run.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["usage"]["total_tokens"] = 100
+    path.write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(ConfigError, match="usage total_tokens"):
+        list_runs(state, info.repo_id)

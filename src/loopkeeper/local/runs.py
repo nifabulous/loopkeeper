@@ -148,7 +148,7 @@ def _validate_usage(value: object, path: Path) -> None:
             or token_count > MAX_USAGE_TOKENS
         ):
             raise ConfigError(f"run record is corrupt (usage {key}): {path}")
-    if value["total_tokens"] < max(value["input_tokens"], value["output_tokens"]):
+    if value["total_tokens"] != value["input_tokens"] + value["output_tokens"]:
         raise ConfigError(f"run record is corrupt (usage total_tokens): {path}")
 
 
