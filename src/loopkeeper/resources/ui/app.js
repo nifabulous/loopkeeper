@@ -136,7 +136,8 @@
       screen: params.get('screen') || 'workspace',
       repo: params.get('repo') || '',
       branch: params.get('branch') || '',
-      finding: params.get('finding') || ''
+      finding: params.get('finding') || '',
+      pull: params.get('pull') || ''
     };
   };
 
@@ -250,6 +251,22 @@
             url.rel = 'noreferrer';
             item.append(url);
           }
+          item.className = 'card card-link';
+          item.tabIndex = 0;
+          const openDetail = () => {
+            window.history.pushState(null, '', `?screen=pull&repo=${encodeURIComponent(routeState.repo)}&pull=${encodeURIComponent(pull.number)}`);
+            render();
+          };
+          item.addEventListener('click', (event) => {
+            if (event.target.closest('a')) return;
+            openDetail();
+          });
+          item.addEventListener('keydown', (event) => {
+            if ((event.key === 'Enter' || event.key === ' ') && !event.target.closest('a')) {
+              event.preventDefault();
+              openDetail();
+            }
+          });
           stack.append(item);
         });
         pullsCard.append(stack);
@@ -258,6 +275,41 @@
       pullsCard.append(notice(value(error && error.message, 'Hosted pull requests are not available.'), 'error-box'));
     }
     app.append(pullsCard);
+  };
+
+  const renderPull = async (routeState, sequence) => {
+    const data = await requestJson(`/api/v1/repos/${encodeURIComponent(routeState.repo)}/pulls/${encodeURIComponent(routeState.pull)}`);
+    if (sequence !== renderSequence) return;
+    app.append(pageHeading('Hosted pull request', `#${value(data.pull && data.pull.number, routeState.pull)}`, 'Read-only hosted evidence from the configured provider.'));
+    app.append(backAction('Back to branches', `screen=branches&repo=${encodeURIComponent(routeState.repo)}`));
+    if (data.status !== 'available' || !data.pull) {
+      app.append(notice(value(data.reason, 'Hosted pull request data is not available.')));
+      return;
+    }
+    const pull = data.pull;
+    const summary = card('card');
+    summary.append(element('h2', '', value(pull.title)), dataRow('Provider', value(pull.provider)), dataRow('Head', `${value(pull.headRefName)} / ${shortSha(pull.headRefOid)}`), dataRow('Base', value(pull.baseRefName)), dataRow('Review decision', value(pull.reviewDecision)));
+    if (typeof pull.url === 'string' && pull.url.startsWith('https://')) {
+      const url = element('a', '', 'Open hosted pull request');
+      url.href = pull.url;
+      url.target = '_blank';
+      url.rel = 'noreferrer';
+      summary.append(url);
+    }
+    app.append(summary);
+    const history = card('card section-spacer');
+    history.append(element('h2', '', 'Hosted review history'));
+    const reviews = array(pull.reviews);
+    const comments = array(pull.comments);
+    const checks = array(pull.statusCheckRollup);
+    if (!reviews.length && !comments.length && !checks.length) {
+      history.append(notice('The provider returned no review, comment or check evidence.', 'empty-state'));
+    } else {
+      reviews.forEach((review) => history.append(dataRow('Review', `${value(review.author && (review.author.login || review.author.displayName))}: ${value(review.state)} ${value(review.body)}`)));
+      comments.forEach((comment) => history.append(dataRow('Comment', `${value(comment.author && (comment.author.login || comment.author.displayName))}: ${value(comment.body)}`)));
+      checks.forEach((check) => history.append(dataRow('Check', `${value(check.name)}: ${value(check.conclusion || check.status)}`)));
+    }
+    app.append(history);
   };
 
   const renderBranches = async (routeState, sequence) => {
@@ -643,6 +695,7 @@
     app.replaceChildren(element('section', 'loading-state', 'Loading dashboard data'));
     try {
       if (routeState.screen === 'branches') await renderBranches(routeState, sequence);
+      else if (routeState.screen === 'pull') await renderPull(routeState, sequence);
       else if (routeState.screen === 'change') await renderChange(routeState, sequence);
       else if (routeState.screen === 'finding') await renderFinding(routeState, sequence);
       else if (routeState.screen === 'setup') await renderSetup(routeState, sequence);

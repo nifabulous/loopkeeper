@@ -38,7 +38,9 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert "Copy Codex prompt" in app
     assert "Mark finding" in app
     assert "/pulls" in app
+    assert "/pulls/" in app
     assert "Pull requests" in app
+    assert "Hosted review history" in app
     assert "TextEncoder" in app
     assert "UNTRUSTED_FINDING_BASE64" in app
     assert "location.hash" in app

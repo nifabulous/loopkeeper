@@ -28,7 +28,7 @@ from ..dashboard_agents import (
     agent_action,
     triage_action,
 )
-from ..hosted import pulls_view
+from ..hosted import pull_view, pulls_view
 from .jobs import JobRunner, prune_jobs, read_job
 from ..setup import SetupPlan, Step
 
@@ -155,6 +155,8 @@ def dispatch_get(
             return 200, change_view(state, parts[1], parts[3], env=env).to_dict()
         if len(parts) == 3 and parts[0] == "repos" and parts[2] == "pulls":
             return 200, pulls_view(state, parts[1], env=env)
+        if len(parts) == 4 and parts[0] == "repos" and parts[2] == "pulls":
+            return 200, pull_view(state, parts[1], parts[3], env=env)
         if len(parts) == 5 and parts[0] == "repos" and parts[2] == "findings":
             return 200, finding_view(state, parts[1], parts[3], parts[4], env=env)
         if len(parts) == 4 and parts[0] == "repos" and parts[2] == "runs":

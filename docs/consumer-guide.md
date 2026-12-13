@@ -123,6 +123,11 @@ if `gh` is unavailable, unauthenticated, or the repository is not a GitHub
 owner/name, the dashboard reports that hosted data is unavailable and continues
 to show local branches.
 
+Azure DevOps repositories are supported through the read-only `az repos pr`
+commands when their `origin` URL is an Azure DevOps URL and the CLI is
+authenticated. Hosted review history remains display-only; Loopkeeper does not
+post comments, approve, merge or update checks.
+
 Sessions are bounded operational coordination. They can pause for a human at
 the soft gate, stop at the hard cap, and be cancelled without changing the
 review history or push decision:
