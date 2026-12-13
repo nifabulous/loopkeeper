@@ -171,3 +171,12 @@ def test_runs_prune_interactive_json_keeps_prompt_off_stdout(
     assert main(["runs", "prune", "--repo", str(repo), "--older-than", "0", "--keep", "0", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["cancelled"] is True
+
+
+def test_runs_prune_rejects_an_older_than_value_that_overflows_time(repo, isolated_env, tmp_path, monkeypatch, capsys):
+    state = tmp_path / "state"
+    monkeypatch.setenv("LOOPKEEPER_STATE_DIR", str(state))
+    _old_run(repo, state)
+
+    assert main(["runs", "prune", "--repo", str(repo), "--older-than", str(10**100), "--dry-run"]) == 2
+    assert "older-than" in capsys.readouterr().err

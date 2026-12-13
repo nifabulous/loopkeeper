@@ -58,6 +58,8 @@ MODES = ("branch", "staged", "committed")
 MAX_ERROR_BYTES = 512
 DEFAULT_PRUNE_OLDER_THAN_DAYS = 30
 DEFAULT_PRUNE_KEEP = 1
+MAX_PRUNE_OLDER_THAN_DAYS = 36_500
+MAX_PRUNE_OLDER_THAN_SECONDS = MAX_PRUNE_OLDER_THAN_DAYS * 24 * 60 * 60
 _TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 PRUNABLE_RUN_STATUSES = frozenset({"error", STATUS_ERROR_AFTER_REPLY, "complete", "UNVERIFIABLE", "MALFORMED-TRAILER"})
 
@@ -213,14 +215,22 @@ def prune_runs(
     disposition are retained even when they are older than the cutoff. A dry
     run takes the same lock and performs all validation but never deletes.
     """
-    if not isinstance(older_than_seconds, int) or isinstance(older_than_seconds, bool) or older_than_seconds < 0:
-        raise ConfigError("--older-than must be a non-negative integer")
+    if (
+        not isinstance(older_than_seconds, int)
+        or isinstance(older_than_seconds, bool)
+        or older_than_seconds < 0
+        or older_than_seconds > MAX_PRUNE_OLDER_THAN_SECONDS
+    ):
+        raise ConfigError(f"--older-than must be an integer from 0 to {MAX_PRUNE_OLDER_THAN_DAYS} days")
     if not isinstance(keep, int) or isinstance(keep, bool) or keep < 0:
         raise ConfigError("--keep must be a non-negative integer")
     if not isinstance(lock_timeout, (int, float)) or isinstance(lock_timeout, bool) or lock_timeout < 0:
         raise ConfigError("--lock-timeout must be a non-negative number")
 
-    cutoff = datetime.now(timezone.utc) - timedelta(seconds=older_than_seconds)
+    try:
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=older_than_seconds)
+    except OverflowError:
+        raise ConfigError("--older-than is outside the supported date range") from None
     root = runs_root(state, repo_id)
     with review_lock(state, repo_id, float(lock_timeout)):
         if not root.exists() and not root.is_symlink():
@@ -292,7 +302,7 @@ def add_runs_arguments(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=DEFAULT_PRUNE_OLDER_THAN_DAYS,
         metavar="DAYS",
-        help=f"consider completed runs older than DAYS (default: {DEFAULT_PRUNE_OLDER_THAN_DAYS})",
+        help=f"consider completed runs older than DAYS (0-{MAX_PRUNE_OLDER_THAN_DAYS}; default: {DEFAULT_PRUNE_OLDER_THAN_DAYS})",
     )
     prune.add_argument(
         "--keep",
