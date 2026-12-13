@@ -43,6 +43,14 @@ def test_pricing_rejects_noninteger_config_values(value):
         )
 
 
+def test_pricing_maxima_fit_the_persisted_cost_bound():
+    from loopkeeper.local.credentials import Pricing
+
+    pricing = Pricing(1_000_000_000_000, 1_000_000_000_000)
+    usage = {"input_tokens": 1_000_000_000, "output_tokens": 1_000_000_000, "total_tokens": 2_000_000_000}
+    assert pricing.estimate(usage) == 2_000_000_000_000_000
+
+
 def test_local_review_records_opt_in_cost_estimate(repo, model_env, fake_model, isolated_env, tmp_path, monkeypatch):
     state = tmp_path / "state"
     monkeypatch.setenv("LOOPKEEPER_STATE_DIR", str(state))
