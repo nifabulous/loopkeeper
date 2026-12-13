@@ -244,7 +244,9 @@ def review_action(
         repo=str(root),
         remote=None,
         base=None,
-        head=f"refs/heads/{branch}",
+        # Review the immutable commit we resolved above, not the mutable
+        # branch ref. The branch may advance while the model is running.
+        head=head_sha,
         session=None,
         intent=None,
         mode="committed",

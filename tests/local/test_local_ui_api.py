@@ -514,6 +514,33 @@ def test_review_action_records_a_fresh_committed_run(repo, isolated_env, tmp_pat
     assert result["run"]["valid"] is True
 
 
+def test_review_action_binds_the_review_to_the_resolved_commit(
+    repo, isolated_env, tmp_path, monkeypatch, model_env, fake_model
+):
+    from loopkeeper.local import review as review_module
+
+    state = tmp_path / "state"
+    monkeypatch.setenv("LOOPKEEPER_STATE_DIR", str(state))
+    info = _registered(repo, state)
+    fake_model.text = 'No issues.\n\n<!-- loopkeeper-verdict: {"schema":2,"verdict":"CLEAN","findings":[]} -->'
+    captured = {}
+    real_review = review_module._review
+
+    def observed_review(args, env, known_secrets):
+        captured["head"] = args.head
+        return real_review(args, env, known_secrets)
+
+    monkeypatch.setattr(review_module, "_review", observed_review)
+    status, result = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/actions/review",
+        json.dumps({"branch": "feature"}).encode("utf-8"),
+    )
+    assert status == 200
+    assert captured["head"] == result["head_sha"]
+    assert len(captured["head"]) == 40
+
+
 def test_run_directory_scan_stops_after_limit_sentinel(repo, isolated_env, tmp_path, monkeypatch):
     from loopkeeper.local import dashboard_service
 
