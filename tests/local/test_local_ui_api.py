@@ -59,6 +59,16 @@ def test_change_setup_and_finding_routes_use_shared_views(repo, isolated_env, tm
     assert body["error"] == "finding not found"
 
 
+def test_hosted_pull_route_reports_readonly_availability(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+
+    status, pulls = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/pulls")
+    assert status == 200
+    assert pulls["status"] == "unavailable"
+    assert pulls["pulls"] == []
+
+
 def test_run_lookup_and_guide_are_bounded_and_unknown_routes_are_not_found(repo, isolated_env, tmp_path):
     state = tmp_path / "state"
     info = _registered(repo, state)
