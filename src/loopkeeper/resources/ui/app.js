@@ -12,8 +12,30 @@
   const announcer = document.getElementById('announcer');
   const readyIndicator = document.getElementById('ready-indicator');
   const readyLabel = document.getElementById('ready-label');
+  const crumbLabel = document.getElementById('crumb-label');
+  const repoNav = document.getElementById('repo-nav');
 
   window.history.replaceState(null, '', window.location.pathname + window.location.search);
+
+  let themePreference = 'auto';
+  try { themePreference = window.localStorage.getItem('loopkeeper-theme') || 'auto'; } catch (_error) { /* optional preference */ }
+  const systemDark = () => window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const applyTheme = (preference) => {
+    themePreference = preference;
+    document.documentElement.dataset.theme = preference === 'dark' || (preference === 'auto' && systemDark()) ? 'dark' : 'light';
+    document.querySelectorAll('[data-theme]').forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.theme === preference));
+    });
+    try { window.localStorage.setItem('loopkeeper-theme', preference); } catch (_error) { /* optional preference */ }
+  };
+  document.querySelectorAll('[data-theme]').forEach((button) => {
+    button.addEventListener('click', () => applyTheme(button.dataset.theme));
+  });
+  applyTheme(themePreference);
+  if (window.matchMedia) {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    if (media.addEventListener) media.addEventListener('change', () => { if (themePreference === 'auto') applyTheme('auto'); });
+  }
 
   const request = (path, options = {}) => {
     const headers = new Headers(options.headers || {});
@@ -107,16 +129,25 @@
     return text === 'not available' ? text : text.slice(0, 12);
   };
 
-  const requestJson = async (path) => {
-    const response = await request(path);
-    let payload = {};
-    try { payload = await response.json(); } catch (_error) { payload = {}; }
-    if (!response.ok) {
-      const error = new Error(payload.error || `Dashboard request failed (${response.status})`);
-      error.status = response.status;
+  const requestJson = async (path, {timeoutMs = 0} = {}) => {
+    const controller = timeoutMs > 0 && typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const response = await request(path, controller ? {signal: controller.signal} : {});
+      let payload = {};
+      try { payload = await response.json(); } catch (_error) { payload = {}; }
+      if (!response.ok) {
+        const error = new Error(payload.error || `Dashboard request failed (${response.status})`);
+        error.status = response.status;
+        throw error;
+      }
+      return payload;
+    } catch (error) {
+      if (controller && error && error.name === 'AbortError') throw new Error('Dashboard request timed out; refresh to retry.');
       throw error;
+    } finally {
+      if (timer) window.clearTimeout(timer);
     }
-    return payload;
   };
 
   const announce = (message) => {
@@ -330,7 +361,8 @@
       repo: params.get('repo') || '',
       branch: params.get('branch') || '',
       finding: params.get('finding') || '',
-      pull: params.get('pull') || ''
+      pull: params.get('pull') || '',
+      focus: params.get('focus') || ''
     };
   };
 
@@ -383,96 +415,242 @@
     return actions;
   };
 
-  const setCurrentNav = (screen) => {
-    document.querySelectorAll('[data-screen]').forEach((item) => {
-      if (item.dataset.screen === screen) item.setAttribute('aria-current', 'page');
+  const setCurrentNav = (screen, focus = '') => {
+    const nav = screen === 'guide' ? 'guide' : focus === 'changes' ? 'changes' : focus === 'repositories' ? 'repositories' : screen === 'branches' || screen === 'change' || screen === 'finding' || screen === 'pull' ? 'changes' : 'overview';
+    document.querySelectorAll('[data-nav]').forEach((item) => {
+      if (item.dataset.nav === nav) item.setAttribute('aria-current', 'page');
       else item.removeAttribute('aria-current');
     });
+    if (crumbLabel) crumbLabel.textContent = nav === 'guide' ? 'Guide' : nav === 'changes' ? 'Changes' : nav === 'repositories' ? 'Repositories' : 'Overview';
   };
 
-  const renderWorkspace = async (sequence) => {
+  const renderRepoNav = (repos) => {
+    if (!repoNav) return;
+    repoNav.replaceChildren();
+    repos.slice(0, 12).forEach((repo) => {
+      repoNav.append(linkFor(value(repo.slug), `screen=branches&repo=${encodeURIComponent(repo.repo_id)}`, 'repo-link'));
+    });
+    if (repos.length > 12) repoNav.append(element('span', 'meta', `+${repos.length - 12} more in registry`));
+  };
+
+  const freshnessGroup = (freshness) => {
+    if (freshness === 'current') return 'current';
+    if (freshness === 'invalid') return 'invalid';
+    if (freshness === 'missing') return 'missing';
+    if (String(freshness || '').startsWith('stale')) return 'stale';
+    return 'missing';
+  };
+
+  const freshnessLabel = (freshness) => ({
+    current: 'Current for commit',
+    'stale-head': 'New commits not reviewed',
+    'stale-config': 'Configuration changed',
+    missing: 'No committed review',
+    invalid: 'Invalid evidence'
+  }[freshness] || value(freshness));
+
+  const branchIcon = (freshness) => freshnessGroup(freshness) === 'invalid' ? '!' : freshnessGroup(freshness) === 'stale' ? '↻' : freshnessGroup(freshness) === 'missing' ? '—' : '⌁';
+
+  const renderWorkspace = async (routeState, sequence) => {
     const data = await requestJson('/api/v1/workspace');
     if (sequence !== renderSequence) return;
-    app.append(pageHeading('Workspace', 'Your local review workspace', 'Registered repositories and their push protection status.'));
-    if (data.truncated) app.append(notice(`Showing the first ${value(data.repo_limit)} repositories. Open the registry in the CLI for the complete list.`));
+    app.replaceChildren();
     const repos = array(data.repos);
+    renderRepoNav(repos);
+    app.append(pageHeading('Overview', 'Your local review workspace', 'Registered repositories and review evidence at a glance.'));
+    if (data.truncated) app.append(notice(`Showing the first ${value(data.repo_limit)} repositories. Open the registry in the CLI for the complete list.`));
     if (!repos.length) {
       app.append(notice('No repositories are registered yet. Run `loopkeeper init` inside a repository to begin.', 'empty-state'));
       return;
     }
-    const grid = element('div', 'card-grid');
-    repos.forEach((repo) => {
-      const item = card('card card-link');
-      item.tabIndex = 0;
-      const header = element('div', 'card-header');
-      header.append(element('h2', '', value(repo.slug)), pillFor(repo.protection, kindFor(repo.protection)));
-      item.append(header, element('p', 'repo-path', value(repo.path)), dataRow('HEAD', shortSha(repo.head_sha)), element('p', 'meta', value(repo.protection_reason)));
-      item.addEventListener('click', () => {
-        window.history.pushState(null, '', `?screen=branches&repo=${encodeURIComponent(repo.repo_id)}`);
+
+    const selectedRepo = repos.find((repo) => repo.repo_id === routeState.repo) || repos[0];
+    let branchData = {branches: []};
+    try {
+      branchData = await requestJson(`/api/v1/repos/${encodeURIComponent(selectedRepo.repo_id)}/branches`, {timeoutMs: 4000});
+    } catch (error) {
+      branchData = {branches: [], error: value(error && error.message, 'Branch evidence is not available.')};
+    }
+    if (sequence !== renderSequence) return;
+    const branches = array(branchData.branches);
+    const branchAvailable = !branchData.error;
+    const counts = {current: 0, stale: 0, missing: 0, invalid: 0};
+    if (branchAvailable) branches.forEach((branch) => { counts[freshnessGroup(branch.freshness)] += 1; });
+    const protectedRepos = repos.filter((repo) => repo.protection === 'active').length;
+    const setupAttention = repos.length - protectedRepos;
+    const stats = element('div', 'metric-grid workspace-stats');
+    stats.append(
+      metric('Registered repositories', element('strong', 'metric-number', String(repos.length))),
+      metric('Active protection', element('strong', 'metric-number', `${protectedRepos} / ${repos.length}`)),
+      metric('Setup requires attention', element('strong', `metric-number ${setupAttention ? 'metric-warn' : ''}`, String(setupAttention))),
+      metric('Local branches', branchAvailable ? element('strong', 'metric-number', String(branches.length)) : element('strong', 'metric-number metric-warn', 'Unavailable'))
+    );
+    app.append(stats);
+
+    const signal = card('signal-card');
+    const signalHeading = element('div', 'card-header');
+    const signalTitle = element('div');
+    signalTitle.append(element('h2', '', 'Review signal'), element('p', 'meta', `${value(selectedRepo.slug)} / ${branchAvailable ? `${branches.length} returned branches` : 'branch evidence unavailable'}`));
+    signalHeading.append(signalTitle, linkFor('Inspect changes', `screen=branches&repo=${encodeURIComponent(selectedRepo.repo_id)}`, 'button-secondary'));
+    signal.append(signalHeading);
+    const signalInner = element('div', 'signal-inner');
+    const signalCopy = element('div');
+    if (!branchAvailable) {
+      signalCopy.append(element('p', 'metric-label', 'Review signal unavailable'), notice(value(branchData.error, 'Branch evidence could not be loaded.'), 'error-box'));
+    } else {
+      signalCopy.append(element('p', 'metric-label', 'Current for commit'), element('div', 'signal-number', element('span', '', `${counts.current} / ${branches.length}`)), element('p', 'meta', `${Math.max(0, branches.length - counts.current)} branches need new or valid evidence.`));
+      const bar = element('div', 'segmented-bar');
+      [['current', counts.current], ['stale', counts.stale], ['missing', counts.missing], ['invalid', counts.invalid]].forEach(([group, count]) => {
+        if (count) { const segment = element('span', `seg-${group}`); segment.style.flex = String(count); bar.append(segment); }
+      });
+      bar.setAttribute('role', 'img');
+      bar.setAttribute('aria-label', `${counts.current} current, ${counts.stale} stale, ${counts.missing} without a committed review, ${counts.invalid} invalid`);
+      signalCopy.append(bar);
+      const legend = element('div', 'legend-grid');
+      [['current', 'Current'], ['stale', 'Stale'], ['missing', 'No review'], ['invalid', 'Invalid']].forEach(([group, label]) => {
+        const item = element('div');
+        item.append(element('strong', '', String(counts[group])), element('span', '', element('i', `legend-dot ${group}`)));
+        item.lastChild.append(document.createTextNode(label));
+        legend.append(item);
+      });
+      signalCopy.append(legend);
+    }
+    signalInner.append(signalCopy);
+    const map = element('div', 'signal-map');
+    map.append(element('div', 'signal-caption', element('span', '', 'Branch evidence')));
+    const tiles = element('div', 'tile-grid');
+    branches.slice(0, 12).forEach((branch) => {
+      const group = freshnessGroup(branch.freshness);
+      const tile = element('button', `signal-tile ${group}`);
+      tile.type = 'button';
+      tile.title = `${value(branch.branch)}: ${freshnessLabel(branch.freshness)}`;
+      tile.setAttribute('aria-label', tile.title);
+      tile.append(element('span', '', branchIcon(branch.freshness)), element('small', '', value(branch.branch)));
+      tile.addEventListener('click', () => {
+        window.history.pushState(null, '', `?screen=change&repo=${encodeURIComponent(selectedRepo.repo_id)}&branch=${encodeURIComponent(branch.branch)}`);
         render();
       });
-      item.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          window.history.pushState(null, '', `?screen=branches&repo=${encodeURIComponent(repo.repo_id)}`);
-          render();
-        }
-      });
-      grid.append(item);
+      tiles.append(tile);
     });
-    app.append(grid);
-    const pullsCard = card('card section-spacer');
-    pullsCard.append(element('h2', '', 'Pull requests'));
+    if (!branchAvailable) map.append(notice(value(branchData.error, 'Branch evidence is unavailable.'), 'error-box'));
+    else if (!branches.length) map.append(notice('No local branches were returned.', 'empty-state'));
+    else { map.append(tiles, element('p', 'meta', 'Select a branch to inspect its evidence.')); }
+    signalInner.append(map);
+    signal.append(signalInner, element('div', 'signal-note', 'ⓘ Freshness describes review evidence, not merge permission.'));
+
+    const attention = card('attention-card');
+    const attentionHeading = element('div', 'card-header');
+    attentionHeading.append(element('h2', '', 'Needs attention'), element('span', 'pill pill-neutral', String(Math.min(3, setupAttention + counts.stale + counts.invalid))));
+    attention.append(attentionHeading, element('p', 'meta', 'Selected review and setup actions'));
+    const attentionItems = [];
+    if (!branchAvailable) attentionItems.push({kind: 'bad', title: 'Branch evidence unavailable', detail: value(branchData.error, 'Refresh to retry'), query: `screen=branches&repo=${encodeURIComponent(selectedRepo.repo_id)}`});
+    else branches.filter((branch) => ['invalid', 'stale'].includes(freshnessGroup(branch.freshness))).slice(0, 2).forEach((branch) => attentionItems.push({kind: freshnessGroup(branch.freshness) === 'invalid' ? 'bad' : 'warn', title: freshnessLabel(branch.freshness), detail: `${value(selectedRepo.slug)} / ${value(branch.branch)}`, query: `screen=change&repo=${encodeURIComponent(selectedRepo.repo_id)}&branch=${encodeURIComponent(branch.branch)}`}));
+    repos.filter((repo) => repo.protection !== 'active').slice(0, 3 - attentionItems.length).forEach((repo) => attentionItems.push({kind: 'info', title: value(repo.protection_reason, 'Protection requires attention'), detail: value(repo.slug), query: `screen=setup&repo=${encodeURIComponent(repo.repo_id)}`}));
+    if (!attentionItems.length) attention.append(notice('No review or setup issues were returned.', 'empty-state'));
+    attentionItems.forEach((item) => {
+      const row = element('div', 'attention-row');
+      row.append(element('span', `attention-icon ${item.kind}`, item.kind === 'bad' ? '!' : item.kind === 'warn' ? '◷' : '◇'), linkFor(item.title, item.query, 'table-link'), element('span', 'muted', '›'));
+      row.firstChild.nextSibling.append(element('span', '', item.detail));
+      attention.append(row);
+    });
+    attention.append(element('p', 'attention-foot', branchAvailable ? `${counts.stale + counts.invalid} review issue(s) / ${setupAttention} setup issue(s)` : 'Review issue count unavailable until branch evidence is restored.'));
+    const signalLayout = element('div', 'workspace-signal');
+    signalLayout.append(signal, attention);
+    app.append(signalLayout);
+
+    const changesCard = card('workspace-table');
+    changesCard.id = 'workspace-changes';
+    const changesHeading = element('div', 'card-header');
+    changesHeading.append(element('div', '', element('h2', '', 'Changes requiring review')), linkFor('All branches', `screen=branches&repo=${encodeURIComponent(selectedRepo.repo_id)}`, 'button-secondary'));
+    changesHeading.firstChild.append(element('p', 'meta', `${value(selectedRepo.slug)} / local evidence`));
+    changesCard.append(changesHeading);
+    if (!branchAvailable) {
+      changesCard.append(notice(value(branchData.error, 'Branch evidence is unavailable; changes cannot be assessed.'), 'error-box'));
+    } else {
+      const tableWrap = element('div', 'table-wrap');
+      const table = document.createElement('table');
+      table.className = 'data-table';
+      const head = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      ['Branch', 'Revision', 'Review freshness', 'Arbiter', 'Last recorded gate', ''].forEach((label) => headRow.append(element('th', '', label)));
+      head.append(headRow);
+      const body = document.createElement('tbody');
+      branches.slice(0, 8).forEach((branch) => {
+        const row = document.createElement('tr');
+        row.append(element('td', '', linkFor(`${value(branch.branch)} ›`, `screen=change&repo=${encodeURIComponent(selectedRepo.repo_id)}&branch=${encodeURIComponent(branch.branch)}`, 'table-link')));
+        row.append(element('td', 'mono', shortSha(branch.head_sha)));
+        row.append(element('td', '', pillFor(freshnessLabel(branch.freshness), kindFor(branch.freshness))));
+        row.append(element('td', '', branch.arbiter ? value(branch.arbiter.recommendation) : 'No decision'));
+        row.append(element('td', '', value(branch.gate && branch.gate.status, 'No review')));
+        row.append(element('td', '', linkFor('Open', `screen=change&repo=${encodeURIComponent(selectedRepo.repo_id)}&branch=${encodeURIComponent(branch.branch)}`, 'table-link')));
+        body.append(row);
+      });
+      table.append(head, body);
+      tableWrap.append(table);
+      changesCard.append(tableWrap, element('p', 'meta', `Showing ${Math.min(8, branches.length)} of ${branches.length} returned branches / recorded outcomes, not a push preview`));
+    }
+    app.append(changesCard);
+
+    const repositoriesCard = card('workspace-table section-spacer');
+    repositoriesCard.id = 'workspace-repositories';
+    repositoriesCard.append(element('h2', '', 'Registered repositories'), element('p', 'meta', 'Local registry and protection readiness.'));
+    const repoTableWrap = element('div', 'table-wrap');
+    const repoTable = document.createElement('table');
+    repoTable.className = 'data-table';
+    const repoHead = document.createElement('thead');
+    const repoHeadRow = document.createElement('tr');
+    ['Repository', 'Protection', 'HEAD', 'Next step'].forEach((label) => repoHeadRow.append(element('th', '', label)));
+    repoHead.append(repoHeadRow);
+    const repoBody = document.createElement('tbody');
+    repos.forEach((repo) => {
+      const row = document.createElement('tr');
+      row.append(element('td', '', linkFor(value(repo.slug), `screen=branches&repo=${encodeURIComponent(repo.repo_id)}`, 'table-link')));
+      row.append(element('td', '', pillFor(repo.protection, kindFor(repo.protection))));
+      row.append(element('td', 'mono', shortSha(repo.head_sha)));
+      row.append(element('td', '', value(repo.protection_reason, 'Inspect branches')));
+      repoBody.append(row);
+    });
+    repoTable.append(repoHead, repoBody);
+    repoTableWrap.append(repoTable);
+    repositoriesCard.append(repoTableWrap);
+    app.append(repositoriesCard);
+    const pullsCard = card('workspace-table section-spacer');
+    pullsCard.append(element('h2', '', 'Pull requests'), element('p', 'meta', `${value(selectedRepo.slug)} / read-only hosted evidence`));
     try {
-      const hosted = await requestJson(`/api/v1/repos/${encodeURIComponent(routeState.repo)}/pulls`);
+      const hosted = await requestJson(`/api/v1/repos/${encodeURIComponent(selectedRepo.repo_id)}/pulls`, {timeoutMs: 4000});
       if (sequence !== renderSequence) return;
-      if (hosted.status !== 'available') {
-        pullsCard.append(notice(value(hosted.reason, 'Hosted pull requests are not available.')));
-      } else if (!array(hosted.pulls).length) {
-        pullsCard.append(notice('No open pull requests were found.', 'empty-state'));
-      } else {
-        const stack = element('div', 'stack');
-        array(hosted.pulls).forEach((pull) => {
-          const item = card('card');
-          item.append(element('h3', '', `#${value(pull.number)} ${value(pull.title)}`));
-          item.append(dataRow('Head', `${value(pull.headRefName)} / ${shortSha(pull.headRefOid)}`));
-          item.append(dataRow('Base', value(pull.baseRefName)));
-          if (typeof pull.url === 'string' && pull.url.startsWith('https://')) {
-            const url = element('a', '', 'Open on GitHub');
-            url.href = pull.url;
-            url.target = '_blank';
-            url.rel = 'noreferrer';
-            item.append(url);
-          }
-          item.className = 'card card-link';
-          item.tabIndex = 0;
-          const openDetail = () => {
-            window.history.pushState(null, '', `?screen=pull&repo=${encodeURIComponent(routeState.repo)}&pull=${encodeURIComponent(pull.number)}`);
-            render();
-          };
-          item.addEventListener('click', (event) => {
-            if (event.target.closest('a')) return;
-            openDetail();
-          });
-          item.addEventListener('keydown', (event) => {
-            if ((event.key === 'Enter' || event.key === ' ') && !event.target.closest('a')) {
-              event.preventDefault();
-              openDetail();
-            }
-          });
-          stack.append(item);
+      if (hosted.status !== 'available') pullsCard.append(notice(value(hosted.reason, 'Hosted pull requests are not available.')));
+      else if (!array(hosted.pulls).length) pullsCard.append(notice('No open pull requests were found.', 'empty-state'));
+      else {
+        const hostedTable = document.createElement('table');
+        hostedTable.className = 'data-table';
+        const hostedHead = document.createElement('thead');
+        const hostedHeadRow = document.createElement('tr');
+        ['Pull request', 'Head', 'Base', ''].forEach((label) => hostedHeadRow.append(element('th', '', label)));
+        hostedHead.append(hostedHeadRow);
+        const hostedBody = document.createElement('tbody');
+        array(hosted.pulls).slice(0, 8).forEach((pull) => {
+          const row = document.createElement('tr');
+          row.append(element('td', '', linkFor(`#${value(pull.number)} ${value(pull.title)}`, `screen=pull&repo=${encodeURIComponent(selectedRepo.repo_id)}&pull=${encodeURIComponent(pull.number)}`, 'table-link')));
+          row.append(element('td', '', `${value(pull.headRefName)} / ${shortSha(pull.headRefOid)}`));
+          row.append(element('td', '', value(pull.baseRefName)));
+          row.append(element('td', '', linkFor('Open', `screen=pull&repo=${encodeURIComponent(selectedRepo.repo_id)}&pull=${encodeURIComponent(pull.number)}`, 'table-link')));
+          hostedBody.append(row);
         });
-        pullsCard.append(stack);
+        hostedTable.append(hostedHead, hostedBody);
+        pullsCard.append(element('div', 'table-wrap', hostedTable));
       }
     } catch (error) {
       pullsCard.append(notice(value(error && error.message, 'Hosted pull requests are not available.'), 'error-box'));
     }
     app.append(pullsCard);
+    if (routeState.focus) window.setTimeout(() => document.getElementById(routeState.focus === 'repositories' ? 'workspace-repositories' : 'workspace-changes')?.scrollIntoView({block: 'start'}), 0);
   };
 
   const renderPull = async (routeState, sequence) => {
     const data = await requestJson(`/api/v1/repos/${encodeURIComponent(routeState.repo)}/pulls/${encodeURIComponent(routeState.pull)}`);
     if (sequence !== renderSequence) return;
+    app.replaceChildren();
     app.append(pageHeading('Hosted pull request', `#${value(data.pull && data.pull.number, routeState.pull)}`, 'Read-only hosted evidence from the configured provider.'));
     app.append(backAction('Back to branches', `screen=branches&repo=${encodeURIComponent(routeState.repo)}`));
     if (data.status !== 'available' || !data.pull) {
@@ -506,44 +684,98 @@
   };
 
   const renderBranches = async (routeState, sequence) => {
-    const data = await requestJson(`/api/v1/repos/${encodeURIComponent(routeState.repo)}/branches`);
+    const data = await requestJson(`/api/v1/repos/${encodeURIComponent(routeState.repo)}/branches`, {timeoutMs: 8000});
     if (sequence !== renderSequence) return;
-    app.append(pageHeading('Repository', 'Branches', 'Every local branch is shown with the review evidence available for its current tip.'));
+    app.replaceChildren();
+    app.append(pageHeading('Changes', 'Branches', 'Review work for this repository, ordered by the evidence available for each tip.'));
     app.append(backAction('Back to workspace', 'screen=workspace'));
     const branches = array(data.branches);
     if (!branches.length) {
       app.append(notice('No local branches are available for this repository.', 'empty-state'));
       return;
     }
-    const grid = element('div', 'card-grid section-spacer');
-    branches.forEach((branch) => {
-      const item = card('card card-link');
-      item.tabIndex = 0;
-      const header = element('div', 'card-header');
-      header.append(element('h2', '', value(branch.branch)), pillFor(branch.freshness, kindFor(branch.freshness)));
-      item.append(header, dataRow('HEAD', shortSha(branch.head_sha)), dataRow('Review', branch.head_reviewed ? 'Current tip reviewed' : 'New commits not reviewed'));
-      item.append(dataRow('Gate', pillFor(branch.gate && branch.gate.protection, kindFor(branch.gate && branch.gate.protection))));
-      item.append(dataRow('Arbiter', branch.arbiter ? value(branch.arbiter.recommendation) : 'No arbiter decision'));
-      item.addEventListener('click', () => {
-        window.history.pushState(null, '', `?screen=change&repo=${encodeURIComponent(routeState.repo)}&branch=${encodeURIComponent(branch.branch)}`);
-        render();
-      });
-      item.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          window.history.pushState(null, '', `?screen=change&repo=${encodeURIComponent(routeState.repo)}&branch=${encodeURIComponent(branch.branch)}`);
-          render();
-        }
-      });
-      grid.append(item);
+    const counts = {current: 0, stale: 0, missing: 0, invalid: 0};
+    branches.forEach((branch) => { counts[freshnessGroup(branch.freshness)] += 1; });
+    const distribution = card('distribution-panel');
+    const distributionHeading = element('div', 'distribution');
+    distributionHeading.append(element('div', '', element('h2', '', `${branches.length} branches by review freshness`)));
+    const distributionLegend = element('div', 'distribution-legend');
+    [['current', 'Current'], ['stale', 'Stale'], ['missing', 'Missing'], ['invalid', 'Invalid']].forEach(([group, label]) => {
+      const item = element('span');
+      item.append(element('i', `legend-dot ${group}`), document.createTextNode(`${label} ${counts[group]}`));
+      distributionLegend.append(item);
     });
-    app.append(grid);
+    distributionHeading.append(distributionLegend);
+    distribution.append(distributionHeading);
+    const distributionBar = element('div', 'segmented-bar');
+    [['current', counts.current], ['stale', counts.stale], ['missing', counts.missing], ['invalid', counts.invalid]].forEach(([group, count]) => {
+      if (count) { const segment = element('span', `seg-${group}`); segment.style.flex = String(count); distributionBar.append(segment); }
+    });
+    distribution.append(distributionBar, element('p', 'meta', 'Freshness describes review evidence, not merge permission.'));
+    app.append(distribution);
+
+    const tableCard = card('workspace-table section-spacer');
+    const tableHeader = element('div', 'distribution');
+    const title = element('div');
+    title.append(element('h2', '', 'Branches'), element('p', 'meta', 'Attention first / local review records'));
+    const controls = element('div', 'heading-actions');
+    const search = document.createElement('input');
+    search.className = 'search-control';
+    search.type = 'search';
+    search.placeholder = 'Search branches';
+    search.setAttribute('aria-label', 'Search branches');
+    const filter = document.createElement('select');
+    filter.className = 'select-control';
+    filter.setAttribute('aria-label', 'Review freshness filter');
+    [['all', 'All states'], ['current', 'Current'], ['stale', 'Stale'], ['missing', 'Missing'], ['invalid', 'Invalid']].forEach(([raw, label]) => {
+      const option = document.createElement('option');
+      option.value = raw;
+      option.textContent = label;
+      filter.append(option);
+    });
+    controls.append(search, filter);
+    tableHeader.append(title, controls);
+    tableCard.append(tableHeader);
+    const tableWrap = element('div', 'table-wrap');
+    const table = document.createElement('table');
+    table.className = 'data-table';
+    const thead = document.createElement('thead');
+    const headerRow = document.createElement('tr');
+    ['Branch', 'HEAD', 'Review freshness', 'Arbiter decision', 'Last recorded gate', 'Rounds'].forEach((label) => headerRow.append(element('th', '', label)));
+    thead.append(headerRow);
+    const tbody = document.createElement('tbody');
+    const countLabel = element('p', 'meta');
+    const renderRows = () => {
+      const query = search.value.trim().toLowerCase();
+      const selected = filter.value;
+      const visible = branches.filter((branch) => value(branch.branch).toLowerCase().includes(query) && (selected === 'all' || freshnessGroup(branch.freshness) === selected));
+      tbody.replaceChildren();
+      visible.forEach((branch) => {
+        const row = document.createElement('tr');
+        row.append(element('td', '', linkFor(`${value(branch.branch)} ›`, `screen=change&repo=${encodeURIComponent(routeState.repo)}&branch=${encodeURIComponent(branch.branch)}`, 'table-link')));
+        row.append(element('td', 'mono', shortSha(branch.head_sha)));
+        row.append(element('td', '', pillFor(freshnessLabel(branch.freshness), kindFor(branch.freshness))));
+        row.append(element('td', '', branch.arbiter ? value(branch.arbiter.recommendation) : 'No decision'));
+        row.append(element('td', '', value(branch.gate && branch.gate.status, 'No review')));
+        row.append(element('td', '', String(branch.run_count || 0)));
+        tbody.append(row);
+      });
+      countLabel.textContent = `Showing ${visible.length} of ${branches.length} branches`;
+    };
+    search.addEventListener('input', renderRows);
+    filter.addEventListener('change', renderRows);
+    table.append(thead, tbody);
+    tableWrap.append(table);
+    tableCard.append(tableWrap, countLabel);
+    app.append(tableCard);
+    renderRows();
   };
 
   const renderChange = async (routeState, sequence) => {
     const path = `/api/v1/repos/${encodeURIComponent(routeState.repo)}/changes/${encodeURIComponent(routeState.branch)}`;
     const data = await requestJson(path);
     if (sequence !== renderSequence) return;
+    app.replaceChildren();
     const assurance = data.assurance || {};
     const repo = data.repo || {};
     app.append(pageHeading('Change workspace', value(routeState.branch), 'Review evidence, gate status and findings for this branch tip.'));
@@ -584,12 +816,14 @@
     const metrics = element('div', 'metric-grid');
     metrics.append(
       metric('Freshness', assurance.freshness || assurance.status || 'not available', kindFor(assurance.freshness)),
-      metric('Protection', assurance.gate && assurance.gate.protection, kindFor(assurance.gate && assurance.gate.protection)),
+      metric('Arbiter decision', assurance.arbiter ? assurance.arbiter.recommendation : 'No decision', assurance.arbiter ? kindFor(assurance.arbiter.recommendation) : 'neutral'),
       metric('Last recorded gate', assurance.gate && assurance.gate.status, kindFor(assurance.gate && assurance.gate.status)),
-      metric('Arbiter', assurance.arbiter ? assurance.arbiter.recommendation : 'No decision', assurance.arbiter ? kindFor(assurance.arbiter.recommendation) : 'neutral')
+      metric('Session', assurance.session ? value(assurance.session.state) : 'No session', assurance.session ? 'ok' : 'neutral')
     );
     app.append(metrics);
-    app.append(element('p', 'meta', 'The last recorded gate outcome is not a preview of a future push.'));
+    const nextAction = element('div', 'next-action');
+    nextAction.append(element('strong', '', 'Next action'), document.createTextNode(value(assurance.next_action, 'Inspect the available review evidence.')));
+    app.append(nextAction, element('p', 'meta', `Protection: ${value(assurance.gate && assurance.gate.protection)} / The last recorded gate outcome is not a preview of a future push.`));
     const columns = element('div', 'card-grid');
     const findingsCard = card();
     findingsCard.append(element('h2', '', 'Findings from latest review'));
@@ -731,6 +965,7 @@
     const path = `/api/v1/repos/${encodeURIComponent(routeState.repo)}/findings/${encodeURIComponent(routeState.branch)}/${encodeURIComponent(routeState.finding)}`;
     const data = await requestJson(path);
     if (sequence !== renderSequence) return;
+    app.replaceChildren();
     const finding = data.finding || {};
     app.append(pageHeading('Finding detail', value(finding.id), 'Evidence is shown as untrusted review data. No generated command is executed here.'));
     app.append(backAction('Back to change', `screen=change&repo=${encodeURIComponent(routeState.repo)}&branch=${encodeURIComponent(routeState.branch)}`));
@@ -826,6 +1061,7 @@
   const renderSetup = async (routeState, sequence) => {
     const data = await requestJson(`/api/v1/repos/${encodeURIComponent(routeState.repo)}/setup`);
     if (sequence !== renderSequence) return;
+    app.replaceChildren();
     const status = data.status || {};
     app.append(pageHeading('Setup', value(status.repo), 'Readiness and the exact initialization plan used by the CLI.'));
     app.append(backAction('Back to workspace', 'screen=workspace'));
@@ -877,6 +1113,7 @@
   const renderGuide = async (sequence) => {
     const data = await requestJson('/api/v1/guide');
     if (sequence !== renderSequence) return;
+    app.replaceChildren();
     app.append(pageHeading('Guide', 'Use Loopkeeper locally', 'A short map of the review loop and the boundaries that keep it safe.'));
     const columns = element('div', 'card-grid');
     const commands = card();
@@ -906,7 +1143,7 @@
   const render = async () => {
     const sequence = ++renderSequence;
     const routeState = route();
-    setCurrentNav(routeState.screen === 'guide' ? 'guide' : 'workspace');
+    setCurrentNav(routeState.screen, routeState.focus);
     app.replaceChildren(element('section', 'loading-state', 'Loading dashboard data'));
     try {
       if (routeState.screen === 'branches') await renderBranches(routeState, sequence);
@@ -915,7 +1152,7 @@
       else if (routeState.screen === 'finding') await renderFinding(routeState, sequence);
       else if (routeState.screen === 'setup') await renderSetup(routeState, sequence);
       else if (routeState.screen === 'guide') await renderGuide(sequence);
-      else await renderWorkspace(sequence);
+      else await renderWorkspace(routeState, sequence);
     } catch (error) {
       if (sequence === renderSequence) renderError(error);
     }

@@ -16,6 +16,7 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert '<main id="app"' in index
     assert 'id="announcer"' in index
     assert 'aria-live="polite"' in index
+    assert 'class="dashboard-layout"' in index
     assert '<link rel="stylesheet" href="/app.css">' in index
     for label in ("Workspace", "Guide"):
         assert label in index
@@ -52,11 +53,22 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert "/pulls/" in app
     assert "Pull requests" in app
     assert "Hosted review history" in app
+    assert "applyTheme" in app
+    assert "AbortController" in app
+    assert "Dashboard request timed out" in app
+    assert "Branch evidence unavailable" in app
+    assert "changes cannot be assessed" in app
+    assert "signal-tile" in app
+    assert "workspace-changes" in app
     assert "TextEncoder" in app
     assert "UNTRUSTED_FINDING_BASE64" in app
     assert "location.hash" in app
     assert "textContent" in app
     assert "innerHTML" not in app
+    assert ":root[data-theme=\"dark\"]" in css
+    assert ".dashboard-layout" in css
+    assert ".signal-tile" in css
+    assert ".data-table" in css
     assert "·" not in app
     assert "unknown" not in app.lower()
     assert "@media" in css
