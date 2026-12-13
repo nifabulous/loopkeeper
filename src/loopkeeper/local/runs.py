@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import argparse
+import json
+import os
 import re
 import secrets
+import shutil
+import sys
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..errors import ConfigError
-from .paths import atomic_write_text, dump_json, ensure_private_dir, load_json_strict
+from .locks import METADATA_LOCK_TIMEOUT, metadata_lock, review_lock
+from .paths import atomic_write_text, dump_json, ensure_private_dir, load_json_strict, reject_inside_work_tree, state_dir
 
 # Run record versions this Loopkeeper reads. Version 1 records have no ``config``; versions 2 and 3
 # remain readable so intent-aware reviews never strand existing evidence.
@@ -50,6 +56,10 @@ RUN_FIELDS_V3 = RUN_FIELDS_V2
 TRIGGERS = ("cli", "hook", "dashboard")
 MODES = ("branch", "staged", "committed")
 MAX_ERROR_BYTES = 512
+DEFAULT_PRUNE_OLDER_THAN_DAYS = 30
+DEFAULT_PRUNE_KEEP = 1
+_TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+PRUNABLE_RUN_STATUSES = frozenset({"error", STATUS_ERROR_AFTER_REPLY, "complete", "UNVERIFIABLE", "MALFORMED-TRAILER"})
 
 
 def utc_now() -> str:
@@ -176,6 +186,197 @@ def list_run_entries(state: Path, repo_id: str) -> list[tuple[Path, dict[str, ob
 def list_runs(state: Path, repo_id: str) -> list[dict[str, object]]:
     """All completed runs, oldest first. Takes no lock; skips incomplete runs."""
     return [record for _, record in list_run_entries(state, repo_id)]
+
+
+def _finished_at(record: Mapping[str, object], path: Path) -> datetime:
+    value = record.get("finished_at")
+    if not isinstance(value, str):
+        raise ConfigError(f"run record has no finished_at timestamp: {path}")
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise ConfigError(f"run record has an invalid finished_at timestamp: {path}") from None
+
+
+def prune_runs(
+    state: Path,
+    repo_id: str,
+    *,
+    older_than_seconds: int,
+    keep: int = DEFAULT_PRUNE_KEEP,
+    dry_run: bool = False,
+    lock_timeout: float = METADATA_LOCK_TIMEOUT,
+) -> dict[str, object]:
+    """Plan or remove old completed run directories under the repository lock.
+
+    The newest ``keep`` completed runs and any run referenced by a finding
+    disposition are retained even when they are older than the cutoff. A dry
+    run takes the same lock and performs all validation but never deletes.
+    """
+    if not isinstance(older_than_seconds, int) or isinstance(older_than_seconds, bool) or older_than_seconds < 0:
+        raise ConfigError("--older-than must be a non-negative integer")
+    if not isinstance(keep, int) or isinstance(keep, bool) or keep < 0:
+        raise ConfigError("--keep must be a non-negative integer")
+    if not isinstance(lock_timeout, (int, float)) or isinstance(lock_timeout, bool) or lock_timeout < 0:
+        raise ConfigError("--lock-timeout must be a non-negative number")
+
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=older_than_seconds)
+    root = runs_root(state, repo_id)
+    with review_lock(state, repo_id, float(lock_timeout)):
+        if not root.exists() and not root.is_symlink():
+            return {"dry_run": dry_run, "cutoff": cutoff.strftime(_TS_FORMAT), "candidates": [], "pruned": 0}
+        if root.is_symlink() or not root.is_dir():
+            raise ConfigError(f"run state is not a directory: {root}")
+
+        entries: list[tuple[Path, dict[str, object], datetime]] = []
+        for directory in sorted(root.iterdir(), key=lambda path: path.name):
+            if directory.is_symlink() or not directory.is_dir() or not RUN_ID_RE.fullmatch(directory.name):
+                continue
+            record_path = directory / "run.json"
+            if not record_path.exists() and not record_path.is_symlink():
+                # An interrupted review has no completed record and is never pruned.
+                continue
+            record = read_run_record(record_path)
+            if record.get("run_id") != directory.name or record.get("repo_id") != repo_id:
+                raise ConfigError(f"run record identity does not match its directory: {record_path}")
+            if record.get("status") not in PRUNABLE_RUN_STATUSES:
+                raise ConfigError(f"run record is not a completed run: {record_path}")
+            entries.append((directory, record, _finished_at(record, record_path)))
+
+        entries.sort(key=lambda item: (item[2], str(item[1]["run_id"])))
+
+        # Dispositions are written under the metadata lock. Hold it while
+        # selecting and deleting so a concurrent annotation cannot reference a
+        # run after we have decided it is safe to remove.
+        with metadata_lock(state, float(lock_timeout)):
+            protected = {str(record["run_id"]) for _path, record, _finished in entries[-keep:]} if keep else set()
+            from .dispositions import load_dispositions
+
+            protected.update(item.run_id for item in load_dispositions(state, repo_id))
+            candidates: list[dict[str, object]] = []
+            directories: list[Path] = []
+            for directory, record, finished in entries:
+                run_id = str(record["run_id"])
+                if run_id in protected or finished >= cutoff:
+                    continue
+                candidates.append(
+                    {
+                        "run_id": run_id,
+                        "finished_at": record["finished_at"],
+                        "branch": record.get("branch"),
+                        "head_sha": record.get("head_sha"),
+                        "status": record.get("status"),
+                    }
+                )
+                directories.append(directory)
+
+            if not dry_run:
+                for directory in directories:
+                    if directory.is_symlink() or not directory.is_dir():
+                        raise ConfigError(f"run directory changed while pruning: {directory}")
+                    shutil.rmtree(directory)
+            return {
+                "dry_run": dry_run,
+                "cutoff": cutoff.strftime(_TS_FORMAT),
+                "candidates": candidates,
+                "pruned": 0 if dry_run else len(candidates),
+            }
+
+
+def add_runs_arguments(parser: argparse.ArgumentParser) -> None:
+    sub = parser.add_subparsers(dest="runs_command", required=True)
+    prune = sub.add_parser("prune", help="remove old completed local-review runs")
+    prune.add_argument("--repo", default=None, help="path inside the repository (default: current directory)")
+    prune.add_argument(
+        "--older-than",
+        type=int,
+        default=DEFAULT_PRUNE_OLDER_THAN_DAYS,
+        metavar="DAYS",
+        help=f"consider completed runs older than DAYS (default: {DEFAULT_PRUNE_OLDER_THAN_DAYS})",
+    )
+    prune.add_argument(
+        "--keep",
+        type=int,
+        default=DEFAULT_PRUNE_KEEP,
+        metavar="N",
+        help=f"always retain the newest N completed runs (default: {DEFAULT_PRUNE_KEEP})",
+    )
+    prune.add_argument("--lock-timeout", type=float, default=METADATA_LOCK_TIMEOUT)
+    prune.add_argument("--dry-run", action="store_true", help="report candidates without deleting")
+    prune.add_argument("--yes", action="store_true", help="confirm deletion without an interactive prompt")
+    prune.add_argument("--json", action="store_true")
+
+
+def _print_prune(result: dict[str, object], *, slug: str, json_output: bool) -> None:
+    if json_output:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return
+    if result.get("cancelled"):
+        print(f"prune cancelled for {slug}")
+        return
+    candidates = result.get("candidates", [])
+    count = len(candidates) if isinstance(candidates, list) else 0
+    verb = "would prune" if result.get("dry_run") else "pruned"
+    print(f"{verb} {count} run(s) for {slug}")
+    if isinstance(candidates, list):
+        for item in candidates:
+            if isinstance(item, dict):
+                print(f"  {item.get('run_id')}  {item.get('finished_at')}  {item.get('status')}")
+
+
+def cmd_runs(args: argparse.Namespace) -> int:
+    try:
+        return _runs(args)
+    except ConfigError as exc:
+        print(f"runs: {exc}", file=sys.stderr)
+        raise
+
+
+def _runs(args: argparse.Namespace) -> int:
+    if args.runs_command != "prune":
+        raise ConfigError(f"unsupported runs command: {args.runs_command}")
+    if args.older_than < 0:
+        raise ConfigError("--older-than must be a non-negative integer")
+    if args.keep < 0:
+        raise ConfigError("--keep must be a non-negative integer")
+    if args.lock_timeout < 0:
+        raise ConfigError("--lock-timeout must be non-negative")
+    from .registry import resolve_repo
+
+    info = resolve_repo(Path(args.repo) if args.repo else Path.cwd())
+    state = reject_inside_work_tree(state_dir(os.environ), info.root, "state directory")
+    seconds = args.older_than * 24 * 60 * 60
+    plan = prune_runs(
+        state,
+        info.repo_id,
+        older_than_seconds=seconds,
+        keep=args.keep,
+        dry_run=True,
+        lock_timeout=args.lock_timeout,
+    )
+    if args.dry_run or not plan["candidates"]:
+        _print_prune(plan, slug=info.slug, json_output=args.json)
+        return 0
+    if not args.yes:
+        if not os.isatty(0):
+            raise ConfigError("runs prune requires --yes when stdin is not interactive")
+        print(f"Prune {len(plan['candidates'])} run(s) for {info.slug}? [y/N] ", file=sys.stderr, end="", flush=True)
+        answer = input()
+        if answer.strip().lower() not in {"y", "yes"}:
+            plan["cancelled"] = True
+            plan["pruned"] = 0
+            _print_prune(plan, slug=info.slug, json_output=args.json)
+            return 0
+    result = prune_runs(
+        state,
+        info.repo_id,
+        older_than_seconds=seconds,
+        keep=args.keep,
+        dry_run=False,
+        lock_timeout=args.lock_timeout,
+    )
+    _print_prune(result, slug=info.slug, json_output=args.json)
+    return 0
 
 
 def redact_error(message: object, secret_values: Iterable[str | None]) -> str:

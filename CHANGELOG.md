@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `loopkeeper runs prune` explicitly removes old completed run records. It
+  supports dry runs, age and newest-run retention limits, confirmation, and
+  preserves runs referenced by finding dispositions.
+
 - The dashboard finding screen can re-run a committed review, record the same
   human-only dispositions as `loopkeeper findings mark`, and copy bounded
   Claude Code or Codex handoff prompts. These actions never change gate or

@@ -102,6 +102,17 @@ Annotations are for human context only. They do not close findings, change
 review memory, alter history, or affect the arbiter or push gate. If a finding
 ID appears more than once in a run, provide both `--file` and `--category`.
 
+Run records are append-only until you explicitly prune them. Preview and then
+confirm an age-based cleanup like this:
+
+```text
+loopkeeper runs prune --repo PATH --older-than 30 --dry-run --json
+loopkeeper runs prune --repo PATH --older-than 30 --yes
+```
+
+The newest run is retained by default, and runs referenced by finding
+dispositions are retained. Use `--keep N` to change the newest-run retention.
+
 Sessions are bounded operational coordination. They can pause for a human at
 the soft gate, stop at the hard cap, and be cancelled without changing the
 review history or push decision:
