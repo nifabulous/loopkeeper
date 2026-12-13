@@ -533,6 +533,12 @@ def _cmd_local_arbitrate(args: argparse.Namespace) -> int:
     return cmd_local_arbitrate(args)
 
 
+def _cmd_runs(args: argparse.Namespace) -> int:
+    from .local.runs import cmd_runs
+
+    return cmd_runs(args)
+
+
 def _cmd_triage(args: argparse.Namespace) -> int:
     from .artifacts import Provenance, render_artifact, write_artifacts
     from .manifest import load_manifest
@@ -868,6 +874,7 @@ def build_parser() -> argparse.ArgumentParser:
     from .local.registry import add_repos_arguments
     from .local.setup import add_init_arguments, add_status_arguments
     from .local.review import add_local_review_arguments
+    from .local.runs import add_runs_arguments
 
     local_review_p = subparsers.add_parser("local-review", help="review local changes without CI and record the run")
     add_local_review_arguments(local_review_p)
@@ -899,6 +906,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_history_arguments(local_history_p)
     local_arbitrate_p = subparsers.add_parser("local-arbitrate", help="run the arbiter on the local history")
     add_history_arguments(local_arbitrate_p)
+    runs_p = subparsers.add_parser("runs", help="inspect or prune local-review runs")
+    add_runs_arguments(runs_p)
 
     return parser
 
@@ -919,6 +928,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "status": _cmd_status,
     "local-history": _cmd_local_history,
     "local-arbitrate": _cmd_local_arbitrate,
+    "runs": _cmd_runs,
 }
 
 
