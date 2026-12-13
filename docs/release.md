@@ -32,14 +32,14 @@ ownership and the reusable-workflow repository namespace.
 
 Future release maintenance should make wheel and sdist bytes reproducible, then copy
 the exact verified publication artifact into the GitHub Release. Version
-`0.3.0` is prepared with the project README and license metadata; the earlier release assets differ from
+`0.4.0` is prepared with the project README and license metadata; the earlier release assets differ from
 the PyPI upload only because archive timestamps changed between builds; future
 release assets must not diverge this way.
 
 Consumer examples are templates until their fixture slug and full SHA are
 replaced. A publishable copy must use a full immutable workflow SHA, keep the
 `uses:` pin and `loopkeeper_sha` input identical, and pin any package install as
-`loopkeeper==0.3.0` with a trusted hash/provenance record.
+`loopkeeper==0.4.0` with a trusted hash/provenance record.
 
 Before Phase 2, complete the staged dogfood: Stage A runs with writes disabled
 and proves coverage, exact-head filtering, privacy, and zero write attempts;
