@@ -41,3 +41,8 @@ mark findings, edit files, change the arbiter decision or bypass the push gate.
 `verifying-executor` remains unavailable until Loopkeeper has a verified
 disposable sandbox attestation. A missing model/API key or trust key fails the
 action instead of silently running without the trust boundary.
+
+On a finding detail screen, `Re-run review` creates a fresh committed review
+for the branch. The disposition controls are annotations only and use the same
+identity checks as `loopkeeper findings mark`; copying a Claude Code or Codex
+prompt is a clipboard-only handoff, never an automatic edit or command.

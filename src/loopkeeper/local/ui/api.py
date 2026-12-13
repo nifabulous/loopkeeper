@@ -13,7 +13,9 @@ from ..dashboard_service import (
     arbitrate_action,
     branch_views,
     change_view,
+    disposition_action,
     finding_view,
+    review_action,
     run_view,
     setup_apply_registered,
     setup_view,
@@ -48,9 +50,21 @@ _GUIDE = {
         },
         {
             "name": "arbitrate",
-            "status": "planned",
+            "status": "available",
             "summary": "Run the deterministic arbiter on a selected history.",
-            "reason": "The dashboard action job is not wired yet.",
+            "reason": "Runs without a model and keeps the arbiter as the sole decision authority.",
+        },
+        {
+            "name": "dashboard-review",
+            "status": "available",
+            "summary": "Re-run a committed review for a branch.",
+            "reason": "Uses the same local-review authority and records a dashboard-triggered run.",
+        },
+        {
+            "name": "finding-actions",
+            "status": "available",
+            "summary": "Annotate findings and copy safe correction handoffs.",
+            "reason": "Dispositions remain annotations and copied prompts are never executed.",
         },
         {
             "name": "domain-researcher",
@@ -221,6 +235,20 @@ def dispatch_post(
                 raise ConfigError("setup apply body must contain plan and plan_digest")
             plan = _setup_plan(payload["plan"])
             return 200, setup_apply_registered(state, parts[1], env, plan, payload["plan_digest"])
+        if len(parts) == 6 and parts[0] == "repos" and parts[2] == "findings" and parts[5] == "disposition":
+            if set(payload) != {"disposition", "note"}:
+                raise ConfigError("finding disposition body must contain disposition and note")
+            if not isinstance(payload["disposition"], str) or not isinstance(payload["note"], str):
+                raise ConfigError("finding disposition and note must be strings")
+            return 200, disposition_action(
+                state,
+                parts[1],
+                parts[3],
+                parts[4],
+                payload["disposition"],
+                payload["note"],
+                env=env,
+            )
         if len(parts) == 4 and parts[0] == "repos" and parts[2] == "actions" and parts[3] == "arbitrate":
             if set(payload) != {"branch"} or not isinstance(payload["branch"], str):
                 raise ConfigError("arbitrate action body must contain branch")
@@ -233,6 +261,19 @@ def dispatch_post(
                 )
                 return 202, {"job": job}
             return 200, arbitrate_action(state, parts[1], payload["branch"], env=env)
+        if len(parts) == 4 and parts[0] == "repos" and parts[2] == "actions" and parts[3] == "review":
+            if set(payload) != {"branch"} or not isinstance(payload["branch"], str):
+                raise ConfigError("review action body must contain branch")
+            if job_runner is not None:
+                job = job_runner.submit(
+                    parts[1],
+                    "review",
+                    {"branch": payload["branch"]},
+                    partial(review_action, state, parts[1], payload["branch"], env=env),
+                    deadline_seconds=MODEL_JOB_DEADLINE_SECONDS,
+                )
+                return 202, {"job": job}
+            return 200, review_action(state, parts[1], payload["branch"], env=env)
         if len(parts) == 4 and parts[0] == "repos" and parts[2] == "actions" and parts[3] == "agent":
             if set(payload) != {"agent", "branch", "task"}:
                 raise ConfigError("agent action body must contain agent, branch and task")

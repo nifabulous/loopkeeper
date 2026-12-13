@@ -438,6 +438,109 @@ def test_branch_and_finding_routes_surface_a_completed_local_review(
     assert body["error"] == f"repository {info.repo_id} is not registered"
 
 
+def test_finding_disposition_action_reuses_cli_annotation_authority(
+    repo, isolated_env, tmp_path, monkeypatch, model_env, fake_model
+):
+    state = tmp_path / "state"
+    monkeypatch.setenv("LOOPKEEPER_STATE_DIR", str(state))
+    info = _registered(repo, state)
+    fake_model.text = (
+        "Found one issue.\n\n"
+        '<!-- loopkeeper-verdict: {"schema":2,"verdict":"BLOCK","findings":['
+        '{"sev":"P2","state":"NEW","file":"app.py","cat":"functional","id":"v2-print"}]} -->'
+    )
+    assert main(["local-review", "--repo", str(repo), "--committed", "--base", "main"]) == 0
+    before_status, before = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/changes/feature")
+    assert before_status == 200
+
+    status, result = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/findings/feature/v2-print/disposition",
+        json.dumps({"disposition": "accepted-risk", "note": "tracked by the team"}).encode("utf-8"),
+    )
+    assert status == 200
+    assert result["finding"]["id"] == "v2-print"
+    assert result["disposition"]["disposition"] == "accepted-risk"
+    assert result["disposition"]["note"] == "tracked by the team"
+
+    after_status, after = dispatch_get(state, f"/api/v1/repos/{info.repo_id}/changes/feature")
+    assert after_status == 200
+    assert after["assurance"]["gate"] == before["assurance"]["gate"]
+    assert after["assurance"]["arbiter"] == before["assurance"]["arbiter"]
+
+
+def test_review_action_queues_a_dashboard_review_job(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    info = _registered(repo, state)
+
+    class CaptureRunner:
+        def __init__(self):
+            self.call = None
+
+        def submit(self, *args, **kwargs):
+            self.call = (args, kwargs)
+            return {"job_id": "20261213T000000Z-abcdef12", "status": "queued"}
+
+    runner = CaptureRunner()
+    status, result = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/actions/review",
+        json.dumps({"branch": "feature"}).encode("utf-8"),
+        job_runner=runner,
+    )
+    assert status == 202
+    assert result["job"]["status"] == "queued"
+    assert runner.call is not None
+    assert runner.call[0][1] == "review"
+    assert runner.call[0][2] == {"branch": "feature"}
+
+
+def test_review_action_records_a_fresh_committed_run(repo, isolated_env, tmp_path, monkeypatch, model_env, fake_model):
+    state = tmp_path / "state"
+    monkeypatch.setenv("LOOPKEEPER_STATE_DIR", str(state))
+    info = _registered(repo, state)
+    fake_model.text = 'No issues.\n\n<!-- loopkeeper-verdict: {"schema":2,"verdict":"CLEAN","findings":[]} -->'
+
+    status, result = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/actions/review",
+        json.dumps({"branch": "feature"}).encode("utf-8"),
+    )
+    assert status == 200
+    assert result["kind"] == "review"
+    assert result["branch"] == "feature"
+    assert result["run"]["trigger"] == "dashboard"
+    assert result["run"]["mode"] == "committed"
+    assert result["run"]["valid"] is True
+
+
+def test_review_action_binds_the_review_to_the_resolved_commit(
+    repo, isolated_env, tmp_path, monkeypatch, model_env, fake_model
+):
+    from loopkeeper.local import review as review_module
+
+    state = tmp_path / "state"
+    monkeypatch.setenv("LOOPKEEPER_STATE_DIR", str(state))
+    info = _registered(repo, state)
+    fake_model.text = 'No issues.\n\n<!-- loopkeeper-verdict: {"schema":2,"verdict":"CLEAN","findings":[]} -->'
+    captured = {}
+    real_review = review_module._review
+
+    def observed_review(args, env, known_secrets):
+        captured["head"] = args.head
+        return real_review(args, env, known_secrets)
+
+    monkeypatch.setattr(review_module, "_review", observed_review)
+    status, result = dispatch_post(
+        state,
+        f"/api/v1/repos/{info.repo_id}/actions/review",
+        json.dumps({"branch": "feature"}).encode("utf-8"),
+    )
+    assert status == 200
+    assert captured["head"] == result["head_sha"]
+    assert len(captured["head"]) == 40
+
+
 def test_run_directory_scan_stops_after_limit_sentinel(repo, isolated_env, tmp_path, monkeypatch):
     from loopkeeper.local import dashboard_service
 
