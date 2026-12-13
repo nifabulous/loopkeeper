@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from loopkeeper.local.credentials import resolve_local_settings
 from loopkeeper.cli import main
 from loopkeeper.local.registry import resolve_repo
@@ -27,6 +29,18 @@ def test_local_settings_resolves_explicit_microdollar_pricing(repo, isolated_env
     local = resolve_local_settings({}, {}, config / "local.json", repo)
     assert local.pricing.input_micros_per_million == 1_500_000
     assert local.pricing.output_micros_per_million == 6_000_000
+
+
+@pytest.mark.parametrize("value", [True, 1.5])
+def test_pricing_rejects_noninteger_config_values(value):
+    from loopkeeper.local.credentials import _resolve_pricing
+    from loopkeeper.errors import ConfigError
+
+    with pytest.raises(ConfigError, match="non-negative integer"):
+        _resolve_pricing(
+            {"input_cost_per_million_usd_micros": value, "output_cost_per_million_usd_micros": 1},
+            {},
+        )
 
 
 def test_local_review_records_opt_in_cost_estimate(repo, model_env, fake_model, isolated_env, tmp_path, monkeypatch):

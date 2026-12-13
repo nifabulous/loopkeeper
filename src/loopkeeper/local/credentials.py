@@ -117,7 +117,14 @@ def _check_api_key(key: str, source: str) -> str:
 def _resolve_pricing(config: Mapping[str, object], env: Mapping[str, str]) -> Pricing | None:
     values: dict[str, int | None] = {}
     for key, env_key in _PRICING_ENV.items():
-        raw: object = env.get(env_key, config.get(key))
+        if env_key in env:
+            raw: object = env[env_key]
+        elif key in config:
+            raw = config[key]
+            if type(raw) is not int:
+                raise ConfigError(f"{env_key} must be a non-negative integer")
+        else:
+            raw = None
         if raw is None or raw == "":
             values[key] = None
             continue
