@@ -473,8 +473,9 @@
     }
     if (sequence !== renderSequence) return;
     const branches = array(branchData.branches);
+    const branchAvailable = !branchData.error;
     const counts = {current: 0, stale: 0, missing: 0, invalid: 0};
-    branches.forEach((branch) => { counts[freshnessGroup(branch.freshness)] += 1; });
+    if (branchAvailable) branches.forEach((branch) => { counts[freshnessGroup(branch.freshness)] += 1; });
     const protectedRepos = repos.filter((repo) => repo.protection === 'active').length;
     const setupAttention = repos.length - protectedRepos;
     const stats = element('div', 'metric-grid workspace-stats');
@@ -482,34 +483,38 @@
       metric('Registered repositories', element('strong', 'metric-number', String(repos.length))),
       metric('Active protection', element('strong', 'metric-number', `${protectedRepos} / ${repos.length}`)),
       metric('Setup requires attention', element('strong', `metric-number ${setupAttention ? 'metric-warn' : ''}`, String(setupAttention))),
-      metric('Local branches', element('strong', 'metric-number', String(branches.length)))
+      metric('Local branches', branchAvailable ? element('strong', 'metric-number', String(branches.length)) : element('strong', 'metric-number metric-warn', 'Unavailable'))
     );
     app.append(stats);
 
     const signal = card('signal-card');
     const signalHeading = element('div', 'card-header');
     const signalTitle = element('div');
-    signalTitle.append(element('h2', '', 'Review signal'), element('p', 'meta', `${value(selectedRepo.slug)} / ${branches.length} returned branches`));
+    signalTitle.append(element('h2', '', 'Review signal'), element('p', 'meta', `${value(selectedRepo.slug)} / ${branchAvailable ? `${branches.length} returned branches` : 'branch evidence unavailable'}`));
     signalHeading.append(signalTitle, linkFor('Inspect changes', `screen=branches&repo=${encodeURIComponent(selectedRepo.repo_id)}`, 'button-secondary'));
     signal.append(signalHeading);
     const signalInner = element('div', 'signal-inner');
     const signalCopy = element('div');
-    signalCopy.append(element('p', 'metric-label', 'Current for commit'), element('div', 'signal-number', element('span', '', `${counts.current} / ${branches.length}`)), element('p', 'meta', `${Math.max(0, branches.length - counts.current)} branches need new or valid evidence.`));
-    const bar = element('div', 'segmented-bar');
-    [['current', counts.current], ['stale', counts.stale], ['missing', counts.missing], ['invalid', counts.invalid]].forEach(([group, count]) => {
-      if (count) { const segment = element('span', `seg-${group}`); segment.style.flex = String(count); bar.append(segment); }
-    });
-    bar.setAttribute('role', 'img');
-    bar.setAttribute('aria-label', `${counts.current} current, ${counts.stale} stale, ${counts.missing} without a committed review, ${counts.invalid} invalid`);
-    signalCopy.append(bar);
-    const legend = element('div', 'legend-grid');
-    [['current', 'Current'], ['stale', 'Stale'], ['missing', 'No review'], ['invalid', 'Invalid']].forEach(([group, label]) => {
-      const item = element('div');
-      item.append(element('strong', '', String(counts[group])), element('span', '', element('i', `legend-dot ${group}`)));
-      item.lastChild.append(document.createTextNode(label));
-      legend.append(item);
-    });
-    signalCopy.append(legend);
+    if (!branchAvailable) {
+      signalCopy.append(element('p', 'metric-label', 'Review signal unavailable'), notice(value(branchData.error, 'Branch evidence could not be loaded.'), 'error-box'));
+    } else {
+      signalCopy.append(element('p', 'metric-label', 'Current for commit'), element('div', 'signal-number', element('span', '', `${counts.current} / ${branches.length}`)), element('p', 'meta', `${Math.max(0, branches.length - counts.current)} branches need new or valid evidence.`));
+      const bar = element('div', 'segmented-bar');
+      [['current', counts.current], ['stale', counts.stale], ['missing', counts.missing], ['invalid', counts.invalid]].forEach(([group, count]) => {
+        if (count) { const segment = element('span', `seg-${group}`); segment.style.flex = String(count); bar.append(segment); }
+      });
+      bar.setAttribute('role', 'img');
+      bar.setAttribute('aria-label', `${counts.current} current, ${counts.stale} stale, ${counts.missing} without a committed review, ${counts.invalid} invalid`);
+      signalCopy.append(bar);
+      const legend = element('div', 'legend-grid');
+      [['current', 'Current'], ['stale', 'Stale'], ['missing', 'No review'], ['invalid', 'Invalid']].forEach(([group, label]) => {
+        const item = element('div');
+        item.append(element('strong', '', String(counts[group])), element('span', '', element('i', `legend-dot ${group}`)));
+        item.lastChild.append(document.createTextNode(label));
+        legend.append(item);
+      });
+      signalCopy.append(legend);
+    }
     signalInner.append(signalCopy);
     const map = element('div', 'signal-map');
     map.append(element('div', 'signal-caption', element('span', '', 'Branch evidence')));
@@ -527,7 +532,8 @@
       });
       tiles.append(tile);
     });
-    if (!branches.length) map.append(notice(value(branchData.error, 'No branch evidence is available.'), 'empty-state'));
+    if (!branchAvailable) map.append(notice(value(branchData.error, 'Branch evidence is unavailable.'), 'error-box'));
+    else if (!branches.length) map.append(notice('No local branches were returned.', 'empty-state'));
     else { map.append(tiles, element('p', 'meta', 'Select a branch to inspect its evidence.')); }
     signalInner.append(map);
     signal.append(signalInner, element('div', 'signal-note', 'ⓘ Freshness describes review evidence, not merge permission.'));
@@ -537,7 +543,8 @@
     attentionHeading.append(element('h2', '', 'Needs attention'), element('span', 'pill pill-neutral', String(Math.min(3, setupAttention + counts.stale + counts.invalid))));
     attention.append(attentionHeading, element('p', 'meta', 'Selected review and setup actions'));
     const attentionItems = [];
-    branches.filter((branch) => ['invalid', 'stale'].includes(freshnessGroup(branch.freshness))).slice(0, 2).forEach((branch) => attentionItems.push({kind: freshnessGroup(branch.freshness) === 'invalid' ? 'bad' : 'warn', title: freshnessLabel(branch.freshness), detail: `${value(selectedRepo.slug)} / ${value(branch.branch)}`, query: `screen=change&repo=${encodeURIComponent(selectedRepo.repo_id)}&branch=${encodeURIComponent(branch.branch)}`}));
+    if (!branchAvailable) attentionItems.push({kind: 'bad', title: 'Branch evidence unavailable', detail: value(branchData.error, 'Refresh to retry'), query: `screen=branches&repo=${encodeURIComponent(selectedRepo.repo_id)}`});
+    else branches.filter((branch) => ['invalid', 'stale'].includes(freshnessGroup(branch.freshness))).slice(0, 2).forEach((branch) => attentionItems.push({kind: freshnessGroup(branch.freshness) === 'invalid' ? 'bad' : 'warn', title: freshnessLabel(branch.freshness), detail: `${value(selectedRepo.slug)} / ${value(branch.branch)}`, query: `screen=change&repo=${encodeURIComponent(selectedRepo.repo_id)}&branch=${encodeURIComponent(branch.branch)}`}));
     repos.filter((repo) => repo.protection !== 'active').slice(0, 3 - attentionItems.length).forEach((repo) => attentionItems.push({kind: 'info', title: value(repo.protection_reason, 'Protection requires attention'), detail: value(repo.slug), query: `screen=setup&repo=${encodeURIComponent(repo.repo_id)}`}));
     if (!attentionItems.length) attention.append(notice('No review or setup issues were returned.', 'empty-state'));
     attentionItems.forEach((item) => {
@@ -546,7 +553,7 @@
       row.firstChild.nextSibling.append(element('span', '', item.detail));
       attention.append(row);
     });
-    attention.append(element('p', 'attention-foot', `${counts.stale + counts.invalid} review issue(s) / ${setupAttention} setup issue(s)`));
+    attention.append(element('p', 'attention-foot', branchAvailable ? `${counts.stale + counts.invalid} review issue(s) / ${setupAttention} setup issue(s)` : 'Review issue count unavailable until branch evidence is restored.'));
     const signalLayout = element('div', 'workspace-signal');
     signalLayout.append(signal, attention);
     app.append(signalLayout);
@@ -557,27 +564,31 @@
     changesHeading.append(element('div', '', element('h2', '', 'Changes requiring review')), linkFor('All branches', `screen=branches&repo=${encodeURIComponent(selectedRepo.repo_id)}`, 'button-secondary'));
     changesHeading.firstChild.append(element('p', 'meta', `${value(selectedRepo.slug)} / local evidence`));
     changesCard.append(changesHeading);
-    const tableWrap = element('div', 'table-wrap');
-    const table = document.createElement('table');
-    table.className = 'data-table';
-    const head = document.createElement('thead');
-    const headRow = document.createElement('tr');
-    ['Branch', 'Revision', 'Review freshness', 'Arbiter', 'Last recorded gate', ''].forEach((label) => headRow.append(element('th', '', label)));
-    head.append(headRow);
-    const body = document.createElement('tbody');
-    branches.slice(0, 8).forEach((branch) => {
-      const row = document.createElement('tr');
-      row.append(element('td', '', linkFor(`${value(branch.branch)} ›`, `screen=change&repo=${encodeURIComponent(selectedRepo.repo_id)}&branch=${encodeURIComponent(branch.branch)}`, 'table-link')));
-      row.append(element('td', 'mono', shortSha(branch.head_sha)));
-      row.append(element('td', '', pillFor(freshnessLabel(branch.freshness), kindFor(branch.freshness))));
-      row.append(element('td', '', branch.arbiter ? value(branch.arbiter.recommendation) : 'No decision'));
-      row.append(element('td', '', value(branch.gate && branch.gate.status, 'No review')));
-      row.append(element('td', '', linkFor('Open', `screen=change&repo=${encodeURIComponent(selectedRepo.repo_id)}&branch=${encodeURIComponent(branch.branch)}`, 'table-link')));
-      body.append(row);
-    });
-    table.append(head, body);
-    tableWrap.append(table);
-    changesCard.append(tableWrap, element('p', 'meta', `Showing ${Math.min(8, branches.length)} of ${branches.length} returned branches / recorded outcomes, not a push preview`));
+    if (!branchAvailable) {
+      changesCard.append(notice(value(branchData.error, 'Branch evidence is unavailable; changes cannot be assessed.'), 'error-box'));
+    } else {
+      const tableWrap = element('div', 'table-wrap');
+      const table = document.createElement('table');
+      table.className = 'data-table';
+      const head = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      ['Branch', 'Revision', 'Review freshness', 'Arbiter', 'Last recorded gate', ''].forEach((label) => headRow.append(element('th', '', label)));
+      head.append(headRow);
+      const body = document.createElement('tbody');
+      branches.slice(0, 8).forEach((branch) => {
+        const row = document.createElement('tr');
+        row.append(element('td', '', linkFor(`${value(branch.branch)} ›`, `screen=change&repo=${encodeURIComponent(selectedRepo.repo_id)}&branch=${encodeURIComponent(branch.branch)}`, 'table-link')));
+        row.append(element('td', 'mono', shortSha(branch.head_sha)));
+        row.append(element('td', '', pillFor(freshnessLabel(branch.freshness), kindFor(branch.freshness))));
+        row.append(element('td', '', branch.arbiter ? value(branch.arbiter.recommendation) : 'No decision'));
+        row.append(element('td', '', value(branch.gate && branch.gate.status, 'No review')));
+        row.append(element('td', '', linkFor('Open', `screen=change&repo=${encodeURIComponent(selectedRepo.repo_id)}&branch=${encodeURIComponent(branch.branch)}`, 'table-link')));
+        body.append(row);
+      });
+      table.append(head, body);
+      tableWrap.append(table);
+      changesCard.append(tableWrap, element('p', 'meta', `Showing ${Math.min(8, branches.length)} of ${branches.length} returned branches / recorded outcomes, not a push preview`));
+    }
     app.append(changesCard);
 
     const repositoriesCard = card('workspace-table section-spacer');

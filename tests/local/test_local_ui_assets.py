@@ -56,6 +56,8 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert "applyTheme" in app
     assert "AbortController" in app
     assert "Dashboard request timed out" in app
+    assert "Branch evidence unavailable" in app
+    assert "changes cannot be assessed" in app
     assert "signal-tile" in app
     assert "workspace-changes" in app
     assert "TextEncoder" in app
