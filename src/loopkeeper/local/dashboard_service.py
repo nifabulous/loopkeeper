@@ -12,7 +12,8 @@ from pathlib import Path
 
 from ..errors import ConfigError
 from .assurance import build_assurance_summary
-from .git import run_git_capped
+from .dispositions import mark_finding_disposition, select_finding
+from .git import run_git, run_git_capped
 from .history import build_local_history
 from .locks import METADATA_LOCK_TIMEOUT, review_lock
 from .registry import load_registry, load_registry_page, resolve_repo
@@ -223,6 +224,70 @@ def arbitrate_action(
     }
 
 
+def review_action(
+    state: Path, repo_id: str, branch: str, *, env: Mapping[str, str] | None = None
+) -> dict[str, object]:
+    """Run a fresh committed local review for a registered branch."""
+    entry = _registered_entry(state, repo_id)
+    root = Path(entry["path"])
+    check_branch_label(root, branch)
+    head_sha = (run_git(root, ["rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"], allow_failure=True) or "").strip()
+    if not head_sha:
+        raise ConfigError(f"branch {branch!r} was not found")
+    from contextlib import redirect_stderr, redirect_stdout
+    from io import StringIO
+    from types import SimpleNamespace
+
+    from .review import DEFAULT_MAX_DIFF_BYTES, DEFAULT_LOCK_TIMEOUT, _review
+
+    args = SimpleNamespace(
+        repo=str(root),
+        remote=None,
+        base=None,
+        head=f"refs/heads/{branch}",
+        session=None,
+        intent=None,
+        mode="committed",
+        model=None,
+        api_base_url=None,
+        api_style=None,
+        api_key_file=None,
+        max_output_tokens=None,
+        max_output_bytes=None,
+        request_timeout=None,
+        reasoning_effort=None,
+        max_diff_bytes=DEFAULT_MAX_DIFF_BYTES,
+        gate=None,
+        trigger="dashboard",
+        branch_label=branch,
+        lock_timeout=DEFAULT_LOCK_TIMEOUT,
+        trust_key_file=None,
+        dry_run=False,
+        json=False,
+    )
+    local_env = _env_for_state(state, env)
+    # The CLI review path prints the model artifact for terminal users. A
+    # dashboard job persists the structured run instead, so keep that output
+    # out of the server process while preserving the same review authority.
+    captured = StringIO()
+    with redirect_stdout(captured), redirect_stderr(StringIO()):
+        exit_code = _review(args, local_env, [])
+    recorded = re.search(rf"^Run (?P<run_id>{RUN_ID_RE.pattern[1:-1]}) recorded", captured.getvalue(), re.MULTILINE)
+    if recorded is None:
+        raise ConfigError("dashboard review completed without a run record")
+    run_id = recorded.group("run_id")
+    record = read_run_record(runs_root(state, repo_id) / run_id / "run.json")
+    return {
+        "kind": "review",
+        "repo_id": repo_id,
+        "repo": entry["slug"],
+        "branch": branch,
+        "head_sha": head_sha,
+        "exit_code": exit_code,
+        "run": record,
+    }
+
+
 def _local_branches(root: Path) -> dict[str, str]:
     raw, truncated = run_git_capped(
         root,
@@ -366,6 +431,52 @@ def finding_view(
             (item for item in dispositions if isinstance(item, dict) and item.get("id") == finding_id), None
         )
     return {"repo": change.repo.to_dict(), "branch": branch, "finding": finding, "disposition": disposition}
+
+
+def disposition_action(
+    state: Path,
+    repo_id: str,
+    branch: str,
+    finding_id: str,
+    disposition: str,
+    note: str,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, object]:
+    """Annotate the finding currently shown by the dashboard.
+
+    The source run is selected from the same bounded history used by the
+    change view.  The disposition writer remains the CLI's authority and the
+    returned view is recomputed so annotations cannot affect gate/arbitration.
+    """
+    detail = finding_view(state, repo_id, branch, finding_id, env=env)
+    finding = detail["finding"]
+    if not isinstance(finding, dict):  # pragma: no cover - finding_view enforces this
+        raise ConfigError("finding not found")
+    file = finding.get("file")
+    category = finding.get("cat")
+    if not isinstance(file, str) or not isinstance(category, str):
+        raise ConfigError("finding not found")
+    entries, _truncated = _bounded_run_entries(state, repo_id, MAX_CHANGE_RUNS)
+    for _run_dir, record in reversed(entries):
+        if record.get("branch") != branch or not isinstance(record.get("run_id"), str):
+            continue
+        try:
+            select_finding(state, repo_id, record["run_id"], finding_id, file, category)
+        except ConfigError:
+            continue
+        mark_finding_disposition(
+            state,
+            repo_id,
+            record["run_id"],
+            finding_id,
+            disposition,
+            note,
+            file=file,
+            category=category,
+        )
+        return finding_view(state, repo_id, branch, finding_id, env=env)
+    raise ConfigError("finding not found")
 
 
 def setup_preview(repo_path: Path, env: Mapping[str, str], *, hook: bool = True) -> SetupPlan:

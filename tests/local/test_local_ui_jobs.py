@@ -48,6 +48,12 @@ def test_job_runner_persists_successful_result(repo, isolated_env, tmp_path):
         runner.shutdown(wait=True)
 
 
+def test_review_is_a_supported_dashboard_job_kind(repo, isolated_env, tmp_path):
+    state = tmp_path / "state"
+    record = create_job(state, "0123456789abcdef", "review", {"branch": "feature"})
+    assert record["kind"] == "review"
+
+
 def test_job_runner_records_bounded_failure(repo, isolated_env, tmp_path):
     state = tmp_path / "state"
     runner = JobRunner(state, max_workers=1)

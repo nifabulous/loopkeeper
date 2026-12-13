@@ -194,6 +194,49 @@ def list_dispositions(state: Path, repo_id: str) -> tuple[Disposition, ...]:
     return load_dispositions(state, repo_id)
 
 
+def select_finding(
+    state: Path,
+    repo_id: str,
+    run_id: str,
+    finding_id: str,
+    file: str | None = None,
+    category: str | None = None,
+) -> tuple[str, str, str, str]:
+    """Select one finding from a completed run using the CLI's identity rules."""
+    return _select_finding(state, repo_id, run_id, finding_id, file, category)
+
+
+def mark_finding_disposition(
+    state: Path,
+    repo_id: str,
+    run_id: str,
+    finding_id: str,
+    disposition: str,
+    note: str,
+    *,
+    file: str | None = None,
+    category: str | None = None,
+) -> Disposition:
+    """Record a human annotation after selecting the finding from its run."""
+    if disposition not in DISPOSITION_VALUES:
+        raise ConfigError(f"unknown disposition {disposition!r}")
+    selected_id, selected_file, selected_category, head_sha = _select_finding(
+        state, repo_id, run_id, finding_id, file, category
+    )
+    value = Disposition(
+        finding_id=selected_id,
+        file=selected_file,
+        category=selected_category,
+        disposition=disposition,
+        run_id=run_id,
+        head_sha=head_sha,
+        note=_check_note(note),
+        at=datetime.now(timezone.utc).strftime(_TS_FORMAT),
+    )
+    mark_disposition(state, repo_id, value)
+    return value
+
+
 def _run_and_review(state: Path, repo_id: str, run_id: str) -> tuple[Path, dict[str, object], str, Trailer]:
     if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
         raise ConfigError(f"run {run_id!r} is not a valid run ID")

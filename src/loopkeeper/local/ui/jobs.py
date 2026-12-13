@@ -26,7 +26,7 @@ from ..paths import atomic_write_text, dump_json, ensure_private_dir, load_json_
 
 JOB_SCHEMA = 1
 JOB_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
-JOB_KINDS = {"arbitrate", "triage", "agent"}
+JOB_KINDS = {"arbitrate", "triage", "agent", "review"}
 JOB_STATUSES = {"queued", "running", "succeeded", "failed"}
 MAX_JOB_INPUT_BYTES = 64 * 1024
 MAX_JOB_RESULT_BYTES = 512 * 1024

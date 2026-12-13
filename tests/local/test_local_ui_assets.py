@@ -22,6 +22,7 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
         "/api/v1/repos/",
         "/setup/apply",
         "/actions/arbitrate",
+        "/actions/review",
         "/actions/agent",
         "/actions/triage",
         "/api/v1/jobs/",
@@ -33,6 +34,9 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert "waitForJob" in app
     assert "Run researcher" in app
     assert "Run triage" in app
+    assert "Copy Claude prompt" in app
+    assert "Copy Codex prompt" in app
+    assert "Mark finding" in app
     assert "location.hash" in app
     assert "textContent" in app
     assert "innerHTML" not in app

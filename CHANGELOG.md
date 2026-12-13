@@ -8,6 +8,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The dashboard finding screen can re-run a committed review, record the same
+  human-only dispositions as `loopkeeper findings mark`, and copy bounded
+  Claude Code or Codex handoff prompts. These actions never change gate or
+  arbiter authority.
+
 - The localhost dashboard can run policy-backed triage and the four read-only
   researcher agents. Inputs are bounded operator data, manifests are locally
   caller-attested, outputs are sanitized and shown as untrusted text, and the
