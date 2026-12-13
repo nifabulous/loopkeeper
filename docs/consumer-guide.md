@@ -113,6 +113,10 @@ loopkeeper runs prune --repo PATH --older-than 30 --yes
 The newest run is retained by default, and runs referenced by finding
 dispositions are retained. Use `--keep N` to change the newest-run retention.
 
+When a provider returns token counters, new run records and the dashboard's
+run history show input, output and total tokens. Providers that omit usage leave
+the field unset; Loopkeeper does not invent a cost without a pricing contract.
+
 Sessions are bounded operational coordination. They can pause for a human at
 the soft gate, stop at the hard cap, and be cancelled without changing the
 review history or push decision:

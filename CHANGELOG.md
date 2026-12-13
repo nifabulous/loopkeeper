@@ -8,6 +8,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- New local review records capture bounded provider token usage when the model
+  returns it, and the dashboard shows input, output and total tokens per run.
+  Older run record schemas remain readable and records without provider usage
+  stay explicitly unpriced.
+
 - `loopkeeper runs prune` explicitly removes old completed run records. It
   supports dry runs, age and newest-run retention limits, confirmation, and
   preserves runs referenced by finding dispositions.

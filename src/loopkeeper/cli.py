@@ -331,6 +331,7 @@ def run_review(
     model_config: ModelConfiguration | None = None,
     on_reply: Callable[[], None] | None = None,
     on_prompt: Callable[[PromptCoverage], None] | None = None,
+    on_usage: Callable[[dict[str, int] | None], None] | None = None,
 ) -> int:
     """Run one review and write ``review.md`` and ``trailer.json`` to *output_dir*.
 
@@ -380,6 +381,8 @@ def run_review(
 
     # Call model (may raise TransportError)
     response = request_model(model_request, transport_config)
+    if on_usage is not None:
+        on_usage(dict(response.usage) if response.usage is not None else None)
     if on_reply is not None:
         on_reply()
 

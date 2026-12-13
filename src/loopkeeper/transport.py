@@ -67,6 +67,7 @@ class ModelResponse:
     raw_bytes: bytes
     truncated: bool
     request_id: str | None
+    usage: dict[str, int] | None = None
 
 
 def remaining_seconds(job_deadline_epoch: int | None) -> float:
@@ -329,7 +330,25 @@ def _parse_bounded_response(
         if isinstance(val, str):
             request_id = val
             break
-    return ModelResponse(text=text, raw_bytes=raw_bytes, truncated=truncated, request_id=request_id)
+    usage = _extract_usage(body, api_style)
+    return ModelResponse(text=text, raw_bytes=raw_bytes, truncated=truncated, request_id=request_id, usage=usage)
+
+
+def _extract_usage(body: dict[str, object], api_style: str) -> dict[str, int] | None:
+    """Normalize provider token counters without trusting unbounded values."""
+    raw = body.get("usage")
+    if not isinstance(raw, dict):
+        return None
+    input_key, output_key = (
+        ("prompt_tokens", "completion_tokens") if api_style == "chat" else ("input_tokens", "output_tokens")
+    )
+    values = {"input_tokens": raw.get(input_key), "output_tokens": raw.get(output_key), "total_tokens": raw.get("total_tokens")}
+    if not all(isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 1_000_000_000 for value in values.values()):
+        return None
+    normalized = {key: int(value) for key, value in values.items()}
+    if normalized["total_tokens"] != normalized["input_tokens"] + normalized["output_tokens"]:
+        return None
+    return normalized
 
 
 def request_model(

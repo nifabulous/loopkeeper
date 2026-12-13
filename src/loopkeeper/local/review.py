@@ -290,6 +290,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
             "valid": False,
             "verdict": "UNKNOWN",
             "counts": _zero_counts(),
+            "usage": None,
             "started_at": utc_now(),
             "finished_at": None,
             "exit_code": None,
@@ -334,6 +335,7 @@ def _review(args: argparse.Namespace, env: Mapping[str, str], known_secrets: lis
                     on_prompt=lambda coverage: record.update(
                         diff_truncated=bool(record["diff_truncated"]) or bool(coverage.cut(trusted=False))
                     ),
+                    on_usage=lambda usage: record.update(usage=dict(usage) if usage is not None else None),
                 )
             review_md = (run_dir / "review.md").read_text(encoding="utf-8")
             trailer = json.loads((run_dir / "trailer.json").read_text(encoding="utf-8"))
