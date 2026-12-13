@@ -117,6 +117,16 @@ When a provider returns token counters, new run records and the dashboard's
 run history show input, output and total tokens. Providers that omit usage leave
 the field unset; Loopkeeper does not invent a cost without a pricing contract.
 
+To opt into estimates, set both rates as integer microdollars per million
+tokens (for example, `1500000` is $1.50 per million):
+
+```json
+{"schema":1,"input_cost_per_million_usd_micros":1500000,"output_cost_per_million_usd_micros":6000000}
+```
+
+The estimate is recorded in microdollars and is advisory, not a billing
+statement.
+
 The repository branch screen also attempts a read-only GitHub pull-request
 lookup through the locally authenticated `gh` CLI. It never writes to GitHub;
 if `gh` is unavailable, unauthenticated, or the repository is not a GitHub

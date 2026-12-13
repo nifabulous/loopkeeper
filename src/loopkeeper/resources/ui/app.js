@@ -403,6 +403,9 @@
           const usage = run.usage;
           stack.append(dataRow('Tokens', `${value(usage.input_tokens)} in / ${value(usage.output_tokens)} out / ${value(usage.total_tokens)} total`));
         }
+        if (Number.isInteger(run.cost_usd_micros)) {
+          stack.append(dataRow('Estimated cost', `$${(run.cost_usd_micros / 1_000_000).toFixed(6)}`));
+        }
       });
       historyCard.append(stack);
     }
