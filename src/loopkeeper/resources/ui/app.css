@@ -535,6 +535,22 @@ button:disabled { cursor: wait; opacity: 0.62; }
 .capability-row { display: grid; grid-template-columns: minmax(145px, 0.35fr) auto 1fr; gap: 10px; align-items: start; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .capability-row:last-child { border-bottom: 0; }
 .capability-row .meta { margin: 0; }
+.hosted-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(250px, 0.75fr); gap: 16px; }
+.hosted-main, .hosted-sidebar { min-width: 0; }
+.hosted-summary, .hosted-activity, .hosted-checks, .hosted-reviewers { min-width: 0; }
+.hosted-body { margin: 18px 0 0; padding: 15px; color: var(--ink); background: var(--subtle); border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hosted-sidebar { display: grid; align-content: start; gap: 16px; }
+.hosted-checks-list { display: grid; gap: 0; }
+.hosted-check-row { display: grid; grid-template-columns: auto 1fr auto; gap: 9px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.hosted-check-row:last-child { border-bottom: 0; }
+.hosted-check-row strong { display: block; overflow-wrap: anywhere; font-size: 0.76rem; }
+.hosted-check-icon { display: grid; width: 22px; height: 22px; place-items: center; color: var(--green); background: var(--green-soft); border-radius: 50%; font-size: 0.68rem; }
+.hosted-check-icon.pill-bad { color: var(--red); background: var(--red-soft); }
+.hosted-check-icon.pill-warn { color: var(--amber); background: var(--amber-soft); }
+
+@media (max-width: 900px) {
+  .hosted-layout { grid-template-columns: 1fr; }
+}
 
 /* Change workspace: list, inspector and scoped evidence tabs. */
 .detail-tabs { display: flex; gap: 24px; margin: 18px 0 14px; border-bottom: 1px solid var(--line); }

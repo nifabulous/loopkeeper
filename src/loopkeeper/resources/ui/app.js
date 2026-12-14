@@ -118,9 +118,9 @@
 
   const kindFor = (status) => {
     const normalized = String(status || '').toLowerCase().replace(/[^a-z0-9-]/g, '-');
-    if (['active', 'ok', 'current', 'complete', 'clean'].includes(normalized)) return 'ok';
+    if (['active', 'ok', 'current', 'complete', 'clean', 'success', 'passed', 'approved', 'completed'].includes(normalized)) return 'ok';
     if (['waiting-for-merge', 'waiting', 'warn', 'stale-head', 'stale-config'].includes(normalized)) return 'warn';
-    if (['blocked', 'inactive', 'unprotected', 'invalid', 'error'].includes(normalized)) return 'bad';
+    if (['blocked', 'inactive', 'unprotected', 'invalid', 'error', 'failure', 'failed'].includes(normalized)) return 'bad';
     return 'neutral';
   };
 
@@ -651,7 +651,7 @@
     const data = await requestJson(`/api/v1/repos/${encodeURIComponent(routeState.repo)}/pulls/${encodeURIComponent(routeState.pull)}`);
     if (sequence !== renderSequence) return;
     app.replaceChildren();
-    app.append(pageHeading('Hosted pull request', `#${value(data.pull && data.pull.number, routeState.pull)}`, 'Read-only hosted evidence from the configured provider.'));
+    app.append(pageHeading('Hosted pull request', `#${value(data.pull && data.pull.number, routeState.pull)}`, 'A read-only provider workspace for hosted review evidence.'));
     app.append(backAction('Back to branches', `screen=branches&repo=${encodeURIComponent(routeState.repo)}`));
     if (data.status !== 'available' || !data.pull) {
       app.append(notice(value(data.reason, 'Hosted pull request data is not available.')));
@@ -659,8 +659,16 @@
     }
     const pull = data.pull;
     app.append(element('div', 'hosted-scope', 'Read-only hosted evidence. Provider state is separate from local review, gate and arbiter decisions.'));
-    const summary = card('card');
-    summary.append(element('h2', '', value(pull.title)), dataRow('Provider', value(pull.provider)), dataRow('Head', `${value(pull.headRefName)} / ${shortSha(pull.headRefOid)}`), dataRow('Base', value(pull.baseRefName)), dataRow('Review decision', value(pull.reviewDecision, 'No provider decision')));
+    const layout = element('div', 'hosted-layout');
+    const main = element('div', 'hosted-main');
+    const summary = card('hosted-summary');
+    const summaryHeader = element('div', 'card-header');
+    const summaryTitle = element('div');
+    summaryTitle.append(element('h2', '', value(pull.title)), element('p', 'meta', `Hosted #${value(pull.number)} / ${value(pull.provider)} / ${value(pull.headRefName)} → ${value(pull.baseRefName)}`));
+    summaryHeader.append(summaryTitle, pillFor(value(pull.reviewDecision, 'No provider decision'), kindFor(pull.reviewDecision)));
+    summary.append(summaryHeader);
+    summary.append(dataRow('Head revision', shortSha(pull.headRefOid)), dataRow('Base branch', value(pull.baseRefName)), dataRow('Provider decision', value(pull.reviewDecision, 'No provider decision')));
+    summary.append(element('p', 'hosted-body', value(pull.body, 'No hosted description was returned.')));
     if (typeof pull.url === 'string' && pull.url.startsWith('https://')) {
       const url = element('a', '', 'Open hosted pull request');
       url.href = pull.url;
@@ -668,9 +676,9 @@
       url.rel = 'noreferrer';
       summary.append(url);
     }
-    app.append(summary);
-    const history = card('card section-spacer');
-    history.append(element('h2', '', 'Hosted review history'));
+    main.append(summary);
+    const history = card('hosted-activity section-spacer');
+    history.append(element('h2', '', 'Hosted review history'), element('p', 'meta', 'Activity: reviews, comments and checks returned by the provider.'));
     const reviews = array(pull.reviews);
     const comments = array(pull.comments);
     const checks = array(pull.statusCheckRollup);
@@ -704,7 +712,26 @@
       hostedTableWrap.append(table);
       history.append(hostedTableWrap);
     }
-    app.append(history);
+    main.append(history);
+    const aside = element('aside', 'hosted-sidebar');
+    const checksCard = card('hosted-checks');
+    checksCard.append(element('h2', '', 'Checks'), element('p', 'meta', 'Provider checks only; no local gate decision is inferred.'));
+    if (!checks.length) checksCard.append(notice('No provider checks were returned.', 'empty-state'));
+    else {
+      const checkRows = element('div', 'hosted-checks-list');
+      checks.forEach((check) => {
+        const row = element('div', 'hosted-check-row');
+        row.append(element('span', `hosted-check-icon ${kindFor(check.conclusion || check.status)}`, '✓'), element('div', '', element('strong', '', value(check.name))), element('span', 'meta', value(check.conclusion || check.status)));
+        checkRows.append(row);
+      });
+      checksCard.append(checkRows);
+    }
+    aside.append(checksCard);
+    const reviewCard = card('hosted-reviewers');
+    reviewCard.append(element('h2', '', 'Hosted review'), dataRow('Decision', value(pull.reviewDecision, 'No decision')), dataRow('Reviews', String(reviews.length)), dataRow('Comments', String(comments.length)));
+    aside.append(reviewCard);
+    layout.append(main, aside);
+    app.append(layout);
   };
 
   const renderBranches = async (routeState, sequence) => {

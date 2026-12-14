@@ -53,6 +53,9 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert "/pulls/" in app
     assert "Pull requests" in app
     assert "Hosted review history" in app
+    assert "Hosted review" in app
+    assert "hosted-layout" in app
+    assert "hosted-check-row" in app
     assert "Read-only hosted evidence" in app
     assert "Model-backed research and triage" in app
     assert "Dashboard capabilities" in app
