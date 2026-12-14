@@ -56,6 +56,8 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert "Hosted review" in app
     assert "hosted-layout" in app
     assert "hosted-check-row" in app
+    assert "checkSymbol" in app
+    assert "pill-bad" in app
     assert "Read-only hosted evidence" in app
     assert "Model-backed research and triage" in app
     assert "Dashboard capabilities" in app
