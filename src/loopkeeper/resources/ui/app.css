@@ -524,6 +524,18 @@ button:disabled { cursor: wait; opacity: 0.62; }
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
 }
 
+/* Setup and hosted evidence surfaces keep scope, provider state and readiness
+   reasons visible before an operator takes an action. */
+.setup-scope { margin: 0 0 16px; color: var(--muted); background: var(--subtle); border: 1px solid var(--line); }
+.setup-check-row { display: grid; grid-template-columns: minmax(130px, 0.35fr) auto; gap: 8px 12px; align-items: center; padding: 13px 0; border-bottom: 1px solid var(--line); }
+.setup-check-row:last-child { border-bottom: 0; }
+.setup-check-label { font-weight: 650; overflow-wrap: anywhere; }
+.setup-check-row p { grid-column: 1 / -1; margin: 0; }
+.hosted-scope { display: flex; gap: 8px; align-items: start; margin-bottom: 14px; padding: 12px 14px; color: var(--muted); background: var(--subtle); border-radius: 8px; font-size: 0.74rem; }
+.capability-row { display: grid; grid-template-columns: minmax(145px, 0.35fr) auto 1fr; gap: 10px; align-items: start; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.capability-row:last-child { border-bottom: 0; }
+.capability-row .meta { margin: 0; }
+
 /* Change workspace: list, inspector and scoped evidence tabs. */
 .detail-tabs { display: flex; gap: 24px; margin: 18px 0 14px; border-bottom: 1px solid var(--line); }
 .detail-tab { padding: 10px 0; color: var(--muted); background: transparent; border: 0; border-bottom: 2px solid transparent; font: inherit; font-size: 0.78rem; cursor: pointer; }

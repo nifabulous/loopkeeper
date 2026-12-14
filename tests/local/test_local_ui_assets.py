@@ -53,6 +53,11 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert "/pulls/" in app
     assert "Pull requests" in app
     assert "Hosted review history" in app
+    assert "Read-only hosted evidence" in app
+    assert "Model-backed research and triage" in app
+    assert "Dashboard capabilities" in app
+    assert "setup-scope" in app
+    assert "const hostedTableWrap = element('div', 'table-wrap')" in app
     assert "applyTheme" in app
     assert "AbortController" in app
     assert "Dashboard request timed out" in app
