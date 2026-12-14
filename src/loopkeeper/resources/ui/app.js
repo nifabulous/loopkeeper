@@ -700,7 +700,9 @@
         body.append(row);
       });
       table.append(head, body);
-      history.append(element('div', 'table-wrap', table));
+      const hostedTableWrap = element('div', 'table-wrap');
+      hostedTableWrap.append(table);
+      history.append(hostedTableWrap);
     }
     app.append(history);
   };
