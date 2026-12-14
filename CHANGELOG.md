@@ -15,6 +15,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The dashboard now uses a responsive Signal Workbench foundation with a
   repository rail, light/dark/auto themes, review-freshness signal panels,
   searchable branch tables, and scoped attention summaries.
+- Change details now separate findings, history, and evidence; findings have a
+  keyboard-accessible inspector with scoped safe handoff copying and links to
+  human annotation actions.
 
 ## [0.5.0] - 2026-12-13
 

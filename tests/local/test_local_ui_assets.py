@@ -60,6 +60,10 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert "changes cannot be assessed" in app
     assert "signal-tile" in app
     assert "workspace-changes" in app
+    assert "detail-tabs" in app
+    assert "finding-workspace" in app
+    assert "Copy safe handoff" in app
+    assert "change-panel-evidence" in app
     assert "TextEncoder" in app
     assert "UNTRUSTED_FINDING_BASE64" in app
     assert "location.hash" in app
@@ -69,6 +73,8 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert ".dashboard-layout" in css
     assert ".signal-tile" in css
     assert ".data-table" in css
+    assert ".finding-workspace" in css
+    assert ".detail-tab" in css
     assert "·" not in app
     assert "unknown" not in app.lower()
     assert "@media" in css
