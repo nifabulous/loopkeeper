@@ -721,11 +721,9 @@
       const checkRows = element('div', 'hosted-checks-list');
       checks.forEach((check) => {
         const checkStatus = value(check.conclusion || check.status);
-        const checkKind = kindFor(checkStatus);
-        const checkClass = checkKind === 'ok' ? 'pill-ok' : checkKind === 'bad' ? 'pill-bad' : checkKind === 'warn' ? 'pill-warn' : 'pill-neutral';
-        const checkSymbol = checkKind === 'ok' ? '✓' : checkKind === 'bad' ? '!' : checkKind === 'warn' ? '◷' : '?';
+        const checkPresentation = window.loopkeeperHostedCheckPresentation ? window.loopkeeperHostedCheckPresentation(checkStatus) : {className: 'pill-neutral', symbol: '?'};
         const row = element('div', 'hosted-check-row');
-        row.append(element('span', `hosted-check-icon ${checkClass}`, checkSymbol), element('div', '', element('strong', '', value(check.name))), element('span', 'meta', checkStatus));
+        row.append(element('span', `hosted-check-icon ${checkPresentation.className}`, checkPresentation.symbol), element('div', '', element('strong', '', value(check.name))), element('span', 'meta', checkStatus));
         checkRows.append(row);
       });
       checksCard.append(checkRows);

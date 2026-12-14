@@ -134,13 +134,13 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("Host") != expected_host(self.server.server_port):
             self._json(403, {"error": "invalid host"})
             return
-        if self.path in ("/", "/app.js", "/app.css"):
+        if self.path in ("/", "/app.js", "/app.css", "/checks.js"):
             try:
-                name = {"/": "index.html", "/app.js": "app.js", "/app.css": "app.css"}[self.path]
+                name = {"/": "index.html", "/app.js": "app.js", "/app.css": "app.css", "/checks.js": "checks.js"}[self.path]
                 raw = importlib.resources.files("loopkeeper.resources.ui").joinpath(name).read_bytes()
             except (FileNotFoundError, ModuleNotFoundError):
                 raw = b"" if self.path in ("/app.js", "/app.css") else b"<!doctype html><title>Loopkeeper</title><main>Loopkeeper dashboard</main>"
-            if self.path == "/app.js":
+            if self.path in ("/app.js", "/checks.js"):
                 self.send_response(200)
                 for key, value in _SECURITY_HEADERS.items():
                     self.send_header(key, value)

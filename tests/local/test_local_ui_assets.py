@@ -12,6 +12,7 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     index = (ROOT / "index.html").read_text(encoding="utf-8")
     app = (ROOT / "app.js").read_text(encoding="utf-8")
     css = (ROOT / "app.css").read_text(encoding="utf-8")
+    checks = (ROOT / "checks.js").read_text(encoding="utf-8")
 
     assert '<main id="app"' in index
     assert 'id="announcer"' in index
@@ -56,8 +57,9 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert "Hosted review" in app
     assert "hosted-layout" in app
     assert "hosted-check-row" in app
-    assert "checkSymbol" in app
-    assert "pill-bad" in app
+    assert "loopkeeperHostedCheckPresentation" in app
+    assert "pill-bad" in checks
+    assert 'src="/checks.js"' in index
     assert "Read-only hosted evidence" in app
     assert "Model-backed research and triage" in app
     assert "Dashboard capabilities" in app
