@@ -363,7 +363,7 @@ body { color: var(--ink); background: var(--canvas); font-size: 13px; }
 a { color: var(--blue); }
 .skip-link { position: fixed; z-index: 20; top: 8px; left: 8px; padding: 8px 12px; color: var(--on-dark, #fff); background: var(--navy); border-radius: 7px; transform: translateY(-150%); transition: transform 120ms ease; }
 .skip-link:focus { transform: translateY(0); }
-#app:focus { outline: 0; }
+#app:focus { outline: 2px solid var(--focus); outline-offset: -4px; }
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
