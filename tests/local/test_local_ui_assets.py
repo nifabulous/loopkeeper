@@ -88,6 +88,11 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert ".data-table" in css
     assert ".finding-workspace" in css
     assert ".detail-tab" in css
+    assert 'class="skip-link"' in index
+    assert "page-heading" in app
+    assert "aria-busy" in app
+    assert ".skip-link" in css
+    assert "forced-colors" in css
     assert "·" not in app
     assert "unknown" not in app.lower()
     assert "@media" in css

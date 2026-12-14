@@ -374,7 +374,10 @@
   const pageHeading = (eyebrow, title, description) => {
     const heading = element('div', 'page-heading');
     const copy = element('div');
-    copy.append(element('p', 'eyebrow', eyebrow), element('h1', '', title), element('p', 'lede', description));
+    const titleNode = element('h1', '', title);
+    titleNode.tabIndex = -1;
+    titleNode.id = 'page-heading';
+    copy.append(element('p', 'eyebrow', eyebrow), titleNode, element('p', 'lede', description));
     heading.append(copy);
     return heading;
   };
@@ -1302,11 +1305,16 @@
     app.replaceChildren(element('div', 'error-box', value(error && error.message, 'Dashboard data is not available')));
   };
 
+  let lastRouteKey = '';
   const render = async () => {
     const sequence = ++renderSequence;
     const routeState = route();
+    const routeKey = JSON.stringify(routeState);
+    const routeChanged = routeKey !== lastRouteKey;
+    lastRouteKey = routeKey;
     setCurrentNav(routeState.screen, routeState.focus);
     app.replaceChildren(element('section', 'loading-state', 'Loading dashboard data'));
+    app.setAttribute('aria-busy', 'true');
     try {
       if (routeState.screen === 'branches') await renderBranches(routeState, sequence);
       else if (routeState.screen === 'pull') await renderPull(routeState, sequence);
@@ -1317,6 +1325,11 @@
       else await renderWorkspace(routeState, sequence);
     } catch (error) {
       if (sequence === renderSequence) renderError(error);
+    } finally {
+      if (sequence === renderSequence) {
+        app.setAttribute('aria-busy', 'false');
+        if (routeChanged) window.setTimeout(() => document.getElementById('page-heading')?.focus(), 0);
+      }
     }
   };
 

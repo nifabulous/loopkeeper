@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="/app.css">
   </head>
   <body>
+    <a class="skip-link" href="#app">Skip to content</a>
     <div class="dashboard-layout">
       <aside class="rail" aria-label="Dashboard navigation">
         <a class="brand" href="?screen=workspace" aria-label="Loopkeeper workspace">
@@ -42,7 +43,7 @@
             <span id="ready-label">Connecting</span>
           </div>
         </header>
-        <main id="app" class="app-shell">
+        <main id="app" class="app-shell" tabindex="-1">
           <section class="loading-state" aria-busy="true">
             <span class="spinner" aria-hidden="true"></span>
             <p>Loading your local workspace</p>
