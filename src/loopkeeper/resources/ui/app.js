@@ -658,8 +658,9 @@
       return;
     }
     const pull = data.pull;
+    app.append(element('div', 'hosted-scope', 'Read-only hosted evidence. Provider state is separate from local review, gate and arbiter decisions.'));
     const summary = card('card');
-    summary.append(element('h2', '', value(pull.title)), dataRow('Provider', value(pull.provider)), dataRow('Head', `${value(pull.headRefName)} / ${shortSha(pull.headRefOid)}`), dataRow('Base', value(pull.baseRefName)), dataRow('Review decision', value(pull.reviewDecision)));
+    summary.append(element('h2', '', value(pull.title)), dataRow('Provider', value(pull.provider)), dataRow('Head', `${value(pull.headRefName)} / ${shortSha(pull.headRefOid)}`), dataRow('Base', value(pull.baseRefName)), dataRow('Review decision', value(pull.reviewDecision, 'No provider decision')));
     if (typeof pull.url === 'string' && pull.url.startsWith('https://')) {
       const url = element('a', '', 'Open hosted pull request');
       url.href = pull.url;
@@ -676,9 +677,30 @@
     if (!reviews.length && !comments.length && !checks.length) {
       history.append(notice('The provider returned no review, comment or check evidence.', 'empty-state'));
     } else {
-      reviews.forEach((review) => history.append(dataRow('Review', `${value(review.author && (review.author.login || review.author.displayName))}: ${value(review.state)} ${value(review.body)}`)));
-      comments.forEach((comment) => history.append(dataRow('Comment', `${value(comment.author && (comment.author.login || comment.author.displayName))}: ${value(comment.body)}`)));
-      checks.forEach((check) => history.append(dataRow('Check', `${value(check.name)}: ${value(check.conclusion || check.status)}`)));
+      const table = document.createElement('table');
+      table.className = 'data-table';
+      const head = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      ['Type', 'Author / name', 'State', 'Summary'].forEach((label) => headRow.append(element('th', '', label)));
+      head.append(headRow);
+      const body = document.createElement('tbody');
+      reviews.forEach((review) => {
+        const row = document.createElement('tr');
+        row.append(element('td', '', 'Review'), element('td', '', value(review.author && (review.author.login || review.author.displayName))), element('td', '', value(review.state)), element('td', '', value(review.body, 'No review text')));
+        body.append(row);
+      });
+      comments.forEach((comment) => {
+        const row = document.createElement('tr');
+        row.append(element('td', '', 'Comment'), element('td', '', value(comment.author && (comment.author.login || comment.author.displayName))), element('td', '', 'Posted'), element('td', '', value(comment.body, 'No comment text')));
+        body.append(row);
+      });
+      checks.forEach((check) => {
+        const row = document.createElement('tr');
+        row.append(element('td', '', 'Check'), element('td', '', value(check.name)), element('td', '', value(check.conclusion || check.status)), element('td', '', value(check.detailsUrl, 'No check detail')));
+        body.append(row);
+      });
+      table.append(head, body);
+      history.append(element('div', 'table-wrap', table));
     }
     app.append(history);
   };
@@ -970,7 +992,8 @@
     app.append(tabs, tabContent);
     activateTab('findings');
     const analysis = card('card section-spacer');
-    analysis.append(element('h2', '', 'Run analysis'), element('p', 'meta', 'Model output is shown as untrusted text and never changes the gate or the arbiter.'));
+    analysis.append(element('h2', '', 'Investigate'), element('p', 'meta', 'Model-backed research and triage are contextual, bounded, and read-only. Returned text is untrusted and never changes the gate or arbiter.'));
+    analysis.append(notice('Source code and the task you submit may be sent to the configured model provider. No generated command is executed by the dashboard.', 'hosted-scope'));
 
     const researcherForm = element('form', 'action-form');
     const researcherSelect = document.createElement('select');
@@ -1164,6 +1187,7 @@
     const status = data.status || {};
     app.append(pageHeading('Setup', value(status.repo), 'Readiness and the exact initialization plan used by the CLI.'));
     app.append(backAction('Back to workspace', 'screen=workspace'));
+    app.append(notice('Apply setup writes only the previewed starter files, hook and local registration. It never commits, pushes, or changes hosted settings.', 'setup-scope'));
     const metrics = element('div', 'metric-grid');
     metrics.append(metric('Protection', status.protection, kindFor(status.protection)), metric('Base', status.base_ref), metric('HEAD', shortSha(status.head_sha)));
     app.append(metrics);
@@ -1172,7 +1196,13 @@
     checklist.append(element('h2', '', 'Readiness'));
     const items = array(status.items);
     if (!items.length) checklist.append(notice('Readiness data is not available.', 'empty-state'));
-    else items.forEach((item) => checklist.append(dataRow(value(item.item), `${value(item.reason)}${item.hint ? ` Next: ${value(item.hint)}` : ''}`)));
+    else items.forEach((item) => {
+      const row = element('div', 'setup-check-row');
+      row.append(element('div', 'setup-check-label', value(item.item)), pillFor(item.status, kindFor(item.status)));
+      const detail = element('p', 'meta', `${value(item.reason)}${item.hint ? ` Next: ${value(item.hint)}` : ''}`);
+      row.append(detail);
+      checklist.append(row);
+    });
     columns.append(checklist);
     const planCard = card();
     planCard.append(element('h2', '', 'Initialization preview'), element('p', 'meta', `Plan ${value(data.plan_digest)}`));
@@ -1182,7 +1212,8 @@
       item.append(element('span', 'step-action', value(step.action)), element('span', '', value(step.detail)));
       steps.append(item);
     });
-    planCard.append(steps);
+    if (!array(data.plan && data.plan.steps).length) steps.append(element('li', '', 'No setup changes are currently planned.'));
+    planCard.append(steps, element('p', 'meta', 'The plan digest binds apply to this exact preview. A stale plan is refused server-side.'));
     const apply = element('button', 'button', 'Apply setup');
     apply.type = 'button';
     apply.addEventListener('click', async () => {
@@ -1226,10 +1257,11 @@
     safety.append(list);
     columns.append(safety);
     const capabilities = card();
-    capabilities.append(element('h2', '', 'Dashboard capabilities'));
+    capabilities.append(element('h2', '', 'Dashboard capabilities'), element('p', 'meta', 'Available actions stay scoped to evidence; unavailable actions explain the missing safety boundary.'));
     array(data.capabilities).forEach((capability) => {
-      const summary = `${value(capability.summary)} ${value(capability.reason)}`;
-      capabilities.append(dataRow(value(capability.name), `${value(capability.status)} / ${summary}`));
+      const row = element('div', 'capability-row');
+      row.append(element('strong', '', value(capability.name)), pillFor(capability.status, kindFor(capability.status)), element('p', 'meta', `${value(capability.summary)} ${value(capability.reason)}`));
+      capabilities.append(row);
     });
     columns.append(capabilities);
     app.append(columns);

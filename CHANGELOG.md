@@ -18,6 +18,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Change details now separate findings, history, and evidence; findings have a
   keyboard-accessible inspector with scoped safe handoff copying and links to
   human annotation actions.
+- Setup, hosted pull-request evidence, investigation actions and the Guide now
+  make their scope, readiness, provider separation and unavailable capabilities
+  explicit.
 
 ## [0.5.0] - 2026-12-13
 
