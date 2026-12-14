@@ -361,6 +361,9 @@ h3 { margin-bottom: 5px; color: var(--navy); font-size: 0.96rem; }
 html, body { min-width: 320px; min-height: 100%; }
 body { color: var(--ink); background: var(--canvas); font-size: 13px; }
 a { color: var(--blue); }
+.skip-link { position: fixed; z-index: 20; top: 8px; left: 8px; padding: 8px 12px; color: var(--on-dark, #fff); background: var(--navy); border-radius: 7px; transform: translateY(-150%); transition: transform 120ms ease; }
+.skip-link:focus { transform: translateY(0); }
+#app:focus { outline: 2px solid var(--focus); outline-offset: -4px; }
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
@@ -522,6 +525,22 @@ button:disabled { cursor: wait; opacity: 0.62; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+}
+
+@media (forced-colors: active) {
+  .skip-link, .button, .button-secondary { forced-color-adjust: none; border: 1px solid ButtonText; }
+  .primary-nav a[aria-current="page"], .finding-row[aria-pressed="true"], .detail-tab[aria-selected="true"] { outline: 2px solid Highlight; }
+  .pill, .hosted-check-icon, .attention-icon { border: 1px solid currentColor; }
+}
+
+@media (max-width: 400px) {
+  .app-topbar { font-size: 0.68rem; }
+  .metric-grid { grid-template-columns: 1fr; }
+  .metric { border-right: 0; border-bottom: 1px solid var(--line); }
+  .metric:last-child { border-bottom: 0; }
+  .tile-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .heading-actions { width: 100%; }
+  .heading-actions > * { max-width: 100%; }
 }
 
 /* Setup and hosted evidence surfaces keep scope, provider state and readiness

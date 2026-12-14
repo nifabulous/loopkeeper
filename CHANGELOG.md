@@ -21,6 +21,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Setup, hosted pull-request evidence, investigation actions and the Guide now
   make their scope, readiness, provider separation and unavailable capabilities
   explicit.
+- Dashboard polish adds skip navigation, route focus restoration, explicit busy
+  state, forced-colors support and narrow-viewport refinements.
 
 ## [0.5.0] - 2026-12-13
 
