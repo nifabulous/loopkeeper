@@ -941,7 +941,9 @@
       runs.forEach((run) => {
         const row = document.createElement('tr');
         const usage = run.usage || {};
-        row.append(element('td', 'mono', value(run.run_id)), element('td', '', pillFor(run.status, kindFor(run.status))), element('td', '', value(run.finished_at)), element('td', '', run.usage ? `${value(usage.input_tokens)} in / ${value(usage.output_tokens)} out` : 'No usage recorded'), element('td', '', Number.isInteger(run.cost_usd_micros) ? `$${(run.cost_usd_micros / 1_000_000).toFixed(6)}` : 'Not estimated'));
+        const statusCell = element('td');
+        statusCell.append(pillFor(run.status, kindFor(run.status)));
+        row.append(element('td', 'mono', value(run.run_id)), statusCell, element('td', '', value(run.finished_at)), element('td', '', run.usage ? `${value(usage.input_tokens)} in / ${value(usage.output_tokens)} out` : 'No usage recorded'), element('td', '', Number.isInteger(run.cost_usd_micros) ? `$${(run.cost_usd_micros / 1_000_000).toFixed(6)}` : 'Not estimated'));
         historyBody.append(row);
       });
       historyTable.append(historyHead, historyBody);

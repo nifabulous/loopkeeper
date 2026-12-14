@@ -64,6 +64,7 @@ def test_dashboard_shell_contains_supported_screens_and_secure_asset_links():
     assert "finding-workspace" in app
     assert "Copy safe handoff" in app
     assert "change-panel-evidence" in app
+    assert "const statusCell = element('td')" in app
     assert "TextEncoder" in app
     assert "UNTRUSTED_FINDING_BASE64" in app
     assert "location.hash" in app
